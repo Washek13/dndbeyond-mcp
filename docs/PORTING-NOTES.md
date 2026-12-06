@@ -28,11 +28,10 @@ Sources and licenses: see NOTICE.md.
 
 ## Open points
 - DdbLimitedUse.resetType: the base comment says 1 = Long Rest, 2 = Short Rest;
-  grahamethompson says 1 = Short, 2 = Long. Left unchanged, unverified.
+  grahamethompson says 1 = Short, 2 = Long. Left unchanged, unverified. No code reads the
+  numeric value (only resetTypeDescription), so this has no runtime effect.
 - Annotations deviate from jbeker (he used openWorldHint false and destructiveHint false
   for most writes).
-  No code reads the numeric value (only resetTypeDescription), so this has no runtime
-  effect; treat the numeric mapping as unverified.
 
 ## AUDIT-open-items
 - SRD attribution (open question): src/tools/reference.ts embeds condition rules text
