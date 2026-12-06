@@ -2060,7 +2060,8 @@ export async function updateDescription(
     enemies: { endpoint: ENDPOINTS.character.updateNotes, bodyKey: "enemies" },
   };
 
-  const config = FIELD_ENDPOINTS[params.field];
+  // Own-property check: inherited keys such as constructor or __proto__ are not fields.
+  const config = Object.hasOwn(FIELD_ENDPOINTS, params.field) ? FIELD_ENDPOINTS[params.field] : undefined;
   if (!config) {
     const validFields = Object.keys(FIELD_ENDPOINTS).join(", ");
     return { content: [{ type: "text", text: `Invalid field "${params.field}". Valid fields: ${validFields}` }] };

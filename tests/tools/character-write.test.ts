@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { updateHp, updateSpellSlots, updateDeathSaves, updateCurrency, useAbility, getFreshCharacter } from "../../src/tools/character.js";
+import { updateHp, updateSpellSlots, updateDeathSaves, updateCurrency, useAbility, getFreshCharacter, updateDescription } from "../../src/tools/character.js";
 import type { DdbClient } from "../../src/api/client.js";
 import { HttpError } from "../../src/resilience/index.js";
 import type { DdbCharacter } from "../../src/types/character.js";
@@ -549,5 +549,20 @@ describe("write tools read fresh character data", () => {
     }
     // the write itself still invalidates the shared entry
     expect(put.mock.calls[0][2]).toEqual(["character:123"]);
+  });
+});
+
+describe("updateDescription field lookup", () => {
+  it.each(["__proto__", "constructor", "toString", "hasOwnProperty"])("rejects inherited key %s", async (field) => {
+    const put = vi.fn();
+    const result = await updateDescription({ put } as unknown as DdbClient, { characterId: 123, field, value: "x" });
+    expect(result.content[0].text).toContain("Invalid field");
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("accepts a real field", async () => {
+    const put = vi.fn().mockResolvedValue({});
+    await updateDescription({ put } as unknown as DdbClient, { characterId: 123, field: "hair", value: "red" });
+    expect(put).toHaveBeenCalledTimes(1);
   });
 });
