@@ -13,7 +13,7 @@ import type {
 } from "../types/character.js";
 import type { DdbCampaign, DdbCampaignCharacter2 } from "../types/api.js";
 import { fuzzyMatch, levenshteinDistance } from "../utils/fuzzy-match.js";
-import { ABILITY_NAMES, ABILITY_SUBTYPE_MAP, calculateAbilityModifier, sumModifierBonuses, computeFinalAbilityScore, computeLevel, calculateMaxHp, calculateCurrentHp, calculateAc } from "../utils/character-calculations.js";
+import { ABILITY_NAMES, ABILITY_SUBTYPE_MAP, calculateAbilityModifier, sumModifierBonuses, computeCharacterAbilityScore, computeLevel, calculateMaxHp, calculateCurrentHp, calculateAc } from "../utils/character-calculations.js";
 
 interface GetCharacterParams {
   characterId?: number;
@@ -32,7 +32,7 @@ type ToolResult = { content: Array<{ type: "text"; text: string }> };
 function formatAbilityScores(char: DdbCharacter): string {
   return ABILITY_NAMES.map((name, idx) => {
     const id = idx + 1;
-    const score = computeFinalAbilityScore(char.stats, char.bonusStats, char.overrideStats, char.modifiers, id);
+    const score = computeCharacterAbilityScore(char, id);
     const modifier = calculateAbilityModifier(score);
     return `${name}: ${score} (${modifier})`;
   }).join(" | ");
@@ -152,7 +152,7 @@ function calculateProficiencyBonus(level: number): number {
 }
 
 function getAbilityScoreNumeric(char: DdbCharacter, id: number): number {
-  return computeFinalAbilityScore(char.stats, char.bonusStats, char.overrideStats, char.modifiers, id);
+  return computeCharacterAbilityScore(char, id);
 }
 
 function getAbilityModNumeric(char: DdbCharacter, id: number): number {
@@ -437,9 +437,9 @@ function formatSpeed(char: DdbCharacter): string {
   let baseSpeed = 30;
 
   // Check modifiers for speed bonuses
-  let speedBonus = sumModifierBonuses(char.modifiers, "speed");
-  speedBonus += sumModifierBonuses(char.modifiers, "unarmored-movement");
-  speedBonus += sumModifierBonuses(char.modifiers, "innate-speed-walking");
+  let speedBonus = sumModifierBonuses(char.modifiers, "speed", char.inventory);
+  speedBonus += sumModifierBonuses(char.modifiers, "unarmored-movement", char.inventory);
+  speedBonus += sumModifierBonuses(char.modifiers, "innate-speed-walking", char.inventory);
 
   const totalSpeed = baseSpeed + speedBonus;
   return `Speed: ${totalSpeed} ft`;
