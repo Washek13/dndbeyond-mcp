@@ -2,7 +2,8 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import type { DdbClient } from "../api/client.js";
 import { ENDPOINTS } from "../api/endpoints.js";
 import type { DdbCharacter } from "../types/character.js";
-import type { DdbCampaign, DdbCampaignCharacter2 } from "../types/api.js";
+import { getCharacterRoster } from "../utils/character-roster.js";
+import { formatRosterLine } from "../tools/character.js";
 import { HttpError } from "../resilience/index.js";
 import { getUsableSpells } from "../utils/character-spells.js";
 import { withSubclassSpells } from "../utils/subclass-spells.js";
@@ -37,7 +38,7 @@ function formatHp(char: DdbCharacter): string {
 function formatCharacter(char: DdbCharacter): string {
   const sections = [
     `Name: ${char.name}`,
-    `Race: ${char.race.fullName}`,
+    `Race: ${char.race?.fullName ?? "No race"}`,
     `Class: ${formatClasses(char)}`,
     `Level: ${computeLevel(char)}`,
     `HP: ${formatHp(char)}`,
@@ -121,28 +122,9 @@ export function registerCharacterResources(server: McpServer, client: DdbClient)
     },
     async () => {
       try {
-        const campaignsResponse = await client.get<DdbCampaign[]>(
-          ENDPOINTS.campaign.list(),
-          "campaigns",
-          300_000
-        );
+        const roster = await getCharacterRoster(client);
 
-        // Fetch characters from each campaign using the new endpoint
-        const allCharacters: Array<{ id: number; name: string; campaignName: string }> = [];
-        for (const campaign of campaignsResponse) {
-          const characters = await client.get<DdbCampaignCharacter2[]>(
-            ENDPOINTS.campaign.characters(campaign.id),
-            `campaign:${campaign.id}:characters`,
-            300_000
-          );
-          allCharacters.push(...characters.map((char) => ({
-            id: char.id,
-            name: char.name,
-            campaignName: campaign.name,
-          })));
-        }
-
-        if (allCharacters.length === 0) {
+        if (roster.length === 0) {
           return {
             contents: [
               {
@@ -154,30 +136,7 @@ export function registerCharacterResources(server: McpServer, client: DdbClient)
           };
         }
 
-        // N+1 query: fetches full character data for each character individually.
-        // Acceptable for typical usage (5-10 characters) since results are cached.
-        const characterDetails = await Promise.all(
-          allCharacters.map(async (char) => {
-            const details = await client.get<DdbCharacter>(
-              ENDPOINTS.character.get(char.id),
-              `character:${char.id}`,
-              60_000
-            );
-            return {
-              id: char.id,
-              name: details.name,
-              race: details.race.fullName,
-              classes: formatClasses(details),
-              level: computeLevel(details),
-              campaign: char.campaignName,
-            };
-          })
-        );
-
-        const lines = characterDetails.map(
-          (char) =>
-            `ID: ${char.id} | ${char.name} - ${char.race} ${char.classes} (Level ${char.level}) - ${char.campaign}`
-        );
+        const lines = await Promise.all(roster.map((entry) => formatRosterLine(client, entry)));
 
         return {
           contents: [

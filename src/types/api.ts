@@ -46,3 +46,18 @@ export interface DdbCampaignCharacter2 {
   characterStatus: number;
   isAssigned: boolean;
 }
+
+/** One entry from the per-user character list (character/v5/characters/list). */
+export interface DdbUserCharacter {
+  id: number;
+  name: string;
+  level: number;
+  raceName: string | null;
+  classDescription: string | null; // e.g. "Druid/Circle of the Moon"
+  campaignId: number | null;
+  campaignName: string | null;
+}
+
+export interface DdbUserCharacterList {
+  characters: DdbUserCharacter[] | null;
+}

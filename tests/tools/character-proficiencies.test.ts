@@ -4,6 +4,12 @@ import type { DdbClient } from "../../src/api/client.js";
 import type { DdbCharacter } from "../../src/types/character.js";
 import type { DdbCampaign } from "../../src/types/api.js";
 
+// Name lookup and listing resolve the user id; keep tests away from the real login config.
+vi.mock("../../src/api/auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/api/auth.js")>()),
+  getUserId: vi.fn().mockResolvedValue(null),
+}));
+
 function createMockClient(): DdbClient {
   return {
     get: vi.fn(),

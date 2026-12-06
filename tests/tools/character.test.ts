@@ -3,6 +3,13 @@ import { getCharacter, listCharacters } from "../../src/tools/character.js";
 import type { DdbClient } from "../../src/api/client.js";
 import type { DdbCharacter } from "../../src/types/character.js";
 import type { DdbCampaign } from "../../src/types/api.js";
+import { HttpError } from "../../src/resilience/index.js";
+
+// Name lookup and listing resolve the user id; keep tests away from the real login config.
+vi.mock("../../src/api/auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/api/auth.js")>()),
+  getUserId: vi.fn().mockResolvedValue(null),
+}));
 
 // Extended mock character for testing detail levels
 function createDetailedMockCharacter(): DdbCharacter {
@@ -416,7 +423,7 @@ describe("listCharacters", () => {
     expect(result.content).toHaveLength(1);
     const text = result.content[0].text;
     expect(text).toContain("Characters:");
-    expect(text).toContain("Thorin Ironforge - Mountain Dwarf Fighter (Battle Master) 5 (Level 5) - Lost Mines of Phandelver");
+    expect(text).toContain("ID: 12345 | Thorin Ironforge - Mountain Dwarf Fighter (Battle Master) 5 (Level 5) - Lost Mines of Phandelver");
   });
 
   it("should handle no characters", async () => {
@@ -427,5 +434,43 @@ describe("listCharacters", () => {
 
     expect(result.content).toHaveLength(1);
     expect(result.content[0].text).toBe("No characters found.");
+  });
+});
+
+describe("listCharacters - fault tolerance and missing data", () => {
+  it("keeps listing when another player's sheet is not accessible", async () => {
+    const client = createMockClient();
+    vi.mocked(client.get)
+      .mockResolvedValueOnce(mockCampaigns)
+      .mockResolvedValueOnce(mockCampaignCharacters)
+      .mockRejectedValueOnce(new HttpError("Forbidden", 403));
+
+    const result = await listCharacters(client);
+
+    expect(result.content[0].text).toContain(
+      "ID: 12345 | Thorin Ironforge - details not accessible (HTTP 403) - Lost Mines of Phandelver"
+    );
+  });
+
+  it("lists a character that has no race selected", async () => {
+    const client = createMockClient();
+    vi.mocked(client.get)
+      .mockResolvedValueOnce(mockCampaigns)
+      .mockResolvedValueOnce(mockCampaignCharacters)
+      .mockResolvedValueOnce({ ...mockCharacter, race: null } as unknown as DdbCharacter);
+
+    const result = await listCharacters(client);
+
+    expect(result.content[0].text).toContain("Thorin Ironforge - No race Fighter (Battle Master) 5 (Level 5)");
+  });
+
+  it("renders the sheet of a character without a race", async () => {
+    const client = createMockClient();
+    vi.mocked(client.get).mockResolvedValue({ ...mockCharacter, race: null } as unknown as DdbCharacter);
+
+    for (const detail of ["summary", "sheet", "full"] as const) {
+      const result = await getCharacter(client, { characterId: 12345, detail });
+      expect(result.content[0].text).toContain("Race: No race");
+    }
   });
 });

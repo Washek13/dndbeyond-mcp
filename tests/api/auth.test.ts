@@ -14,6 +14,8 @@ import {
   missingCookieError,
   redactSecrets,
   CobaltExchangeError,
+  getUserId,
+  parseUserIdFromToken,
 } from "../../src/api/auth.js";
 
 vi.mock("node:fs/promises");
@@ -236,6 +238,58 @@ describe("auth", () => {
     it("throws the missing-cookie error when no cookie is configured", async () => {
       mockReadFile.mockRejectedValue(new Error("ENOENT"));
       await expect(getCobaltToken()).rejects.toThrow(/No D&D Beyond cookie found/);
+    });
+  });
+
+  describe("user id", () => {
+    const CLAIM = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
+    // Hand-made unsigned JWT: the payload is all that is read.
+    function fakeToken(payload: Record<string, unknown>): string {
+      const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+      return `${b64({ alg: "none" })}.${b64(payload)}.sig`;
+    }
+    const originalFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it("reads the numeric user id from the nameidentifier claim", () => {
+      expect(parseUserIdFromToken(fakeToken({ [CLAIM]: "123456" }))).toBe(123456);
+    });
+
+    it("returns null for a token without the claim or with a non-numeric one", () => {
+      expect(parseUserIdFromToken(fakeToken({ sub: "x" }))).toBeNull();
+      expect(parseUserIdFromToken(fakeToken({ [CLAIM]: "abc" }))).toBeNull();
+      expect(parseUserIdFromToken("not-a-jwt")).toBeNull();
+      expect(parseUserIdFromToken("a.%%%.c")).toBeNull();
+    });
+
+    it("prefers a User.ID cookie and makes no request", async () => {
+      mockReadFile.mockResolvedValue(
+        JSON.stringify({ cookies: [{ name: "CobaltSession", value: SECRET }, { name: "User.ID", value: "77" }] })
+      );
+      global.fetch = vi.fn() as unknown as typeof fetch;
+      expect(await getUserId()).toBe(77);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the cobalt token claim when the config has no User.ID cookie", async () => {
+      mockReadFile.mockResolvedValue(config());
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ token: fakeToken({ [CLAIM]: "4242" }), ttl: 300 }),
+      }) as unknown as typeof fetch;
+      expect(await getUserId()).toBe(4242);
+    });
+
+    it("returns null instead of throwing when there is no cookie or the exchange fails", async () => {
+      mockReadFile.mockRejectedValue(new Error("ENOENT"));
+      expect(await getUserId()).toBeNull();
+
+      mockReadFile.mockResolvedValue(config());
+      global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401 }) as unknown as typeof fetch;
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await getUserId()).toBeNull();
     });
   });
 });

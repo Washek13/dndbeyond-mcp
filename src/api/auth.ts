@@ -151,12 +151,42 @@ export async function isAuthenticated(): Promise<boolean> {
   return session !== null;
 }
 
+// The saved config usually has no User.ID cookie, so the user id is also read from the claims
+// of the cobalt bearer token. The id is a string claim; every endpoint that takes it expects a
+// number. (Idea from skorokithakis/dndbeyond-mcp 7d1db1f, Stavros Korokithakis.)
+const USER_ID_CLAIM = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
+
+/** Read the numeric user id out of a cobalt bearer token (a JWT). Returns null if it is not there. */
+export function parseUserIdFromToken(token: string): number | null {
+  try {
+    const payloadPart = token.split(".")[1];
+    if (!payloadPart) return null;
+    const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf-8")) as Record<string, unknown>;
+    const userId = Number(payload[USER_ID_CLAIM]);
+    return Number.isInteger(userId) && userId > 0 ? userId : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The authenticated user's numeric D&D Beyond id: the `User.ID` cookie when the config has
+ * one, otherwise the claim in the cobalt token. Returns null (never throws) when neither is
+ * available, so callers can fall back to campaign-only behaviour.
+ */
 export async function getUserId(): Promise<number | null> {
   const cookies = await getAllCookies();
   const userIdCookie = cookies.find((c) => c.name === "User.ID");
-  if (!userIdCookie) return null;
-  const parsed = parseInt(userIdCookie.value, 10);
-  return isNaN(parsed) ? null : parsed;
+  if (userIdCookie) {
+    const parsed = parseInt(userIdCookie.value, 10);
+    if (!isNaN(parsed)) return parsed;
+  }
+
+  try {
+    return parseUserIdFromToken(await getCobaltToken());
+  } catch {
+    return null;
+  }
 }
 
 const COBALT_TOKEN_URL = "https://auth-service.dndbeyond.com/v1/cobalt-token";

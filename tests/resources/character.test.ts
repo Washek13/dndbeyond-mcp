@@ -5,6 +5,12 @@ import type { DdbCharacter } from "../../src/types/character.js";
 import type { DdbCampaign } from "../../src/types/api.js";
 import { HttpError } from "../../src/resilience/index.js";
 
+// The character list resolves the user id; keep tests away from the real login config.
+vi.mock("../../src/api/auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/api/auth.js")>()),
+  getUserId: vi.fn().mockResolvedValue(null),
+}));
+
 function createMockClient(): DdbClient {
   return {
     get: vi.fn(),
