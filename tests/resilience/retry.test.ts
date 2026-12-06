@@ -20,8 +20,8 @@ describe("withRetry", () => {
 
   it("should retry on retryable errors and eventually succeed", async () => {
     const fn = vi.fn()
-      .mockRejectedValueOnce(new Error("temporary failure"))
-      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
       .mockResolvedValue("success");
 
     const retryPromise = withRetry(fn, { maxRetries: 3, baseDelayMs: 100 });
@@ -52,8 +52,34 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it("should retry transient HTTP statuses (429, 500, 502, 503)", async () => {
+    for (const status of [429, 500, 502, 503]) {
+      const fn = vi.fn()
+        .mockRejectedValueOnce(new HttpError("transient", status))
+        .mockResolvedValue("ok");
+      const promise = withRetry(fn, { maxRetries: 1, baseDelayMs: 10 });
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(promise).resolves.toBe("ok");
+      expect(fn).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("should not retry other HTTP statuses (400, 504) or generic errors", async () => {
+    for (const error of [new HttpError("bad", 400), new HttpError("gateway", 504), new Error("logic bug")]) {
+      const fn = vi.fn().mockRejectedValue(error);
+      await expect(withRetry(fn, { baseDelayMs: 10 })).rejects.toBe(error);
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("should never retry when the request is not idempotent", async () => {
+    const fn = vi.fn().mockRejectedValue(new HttpError("unavailable", 503));
+    await expect(withRetry(fn, { idempotent: false })).rejects.toThrow("unavailable");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it("should throw after max retries exhausted", async () => {
-    const fn = vi.fn().mockRejectedValue(new Error("persistent failure"));
+    const fn = vi.fn().mockRejectedValue(new TypeError("persistent failure"));
 
     const retryPromise = withRetry(fn, { maxRetries: 2, baseDelayMs: 100 }).catch((e) => e);
 
@@ -71,9 +97,9 @@ describe("withRetry", () => {
     vi.useRealTimers();
 
     const fn = vi.fn()
-      .mockRejectedValueOnce(new Error("failure"))
-      .mockRejectedValueOnce(new Error("failure"))
-      .mockRejectedValueOnce(new Error("failure"));
+      .mockRejectedValueOnce(new TypeError("failure"))
+      .mockRejectedValueOnce(new TypeError("failure"))
+      .mockRejectedValueOnce(new TypeError("failure"));
 
     const delays: number[] = [];
     vi.spyOn(global, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {

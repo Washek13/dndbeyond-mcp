@@ -1,6 +1,6 @@
 import { TtlCache } from "../cache/lru.js";
 import { CircuitBreaker, RateLimiter, withRetry, HttpError } from "../resilience/index.js";
-import { getCobaltToken, getAllCookies } from "./auth.js";
+import { getCobaltToken, getAllCookies, clearCobaltTokenCache } from "./auth.js";
 import { assertAllowedUrl, guardedFetch } from "./guard.js";
 
 export class DdbClient {
@@ -20,11 +20,15 @@ export class DdbClient {
     this.cache.invalidate(key);
   }
 
-  async get<T>(url: string, cacheKey: string, ttl?: number): Promise<T> {
+  /**
+   * `options.idempotent: false` marks a state-changing GET (e.g. the rest endpoints):
+   * it is sent once and never retried.
+   */
+  async get<T>(url: string, cacheKey: string, ttl?: number, options: { idempotent?: boolean } = {}): Promise<T> {
     const cached = this.cache.get(cacheKey) as T | undefined;
     if (cached !== undefined) return cached;
 
-    const result = await this.request<T>(url, { method: "GET" });
+    const result = await this.request<T>(url, { method: "GET" }, options.idempotent ?? true);
     this.cache.set(cacheKey, result, ttl);
     return result;
   }
@@ -37,7 +41,7 @@ export class DdbClient {
     const cached = this.cache.get(cacheKey) as T | undefined;
     if (cached !== undefined) return cached;
 
-    const result = await this.requestRaw<T>(url, { method: "GET" });
+    const result = await this.requestRaw<T>(url, { method: "GET" }, true);
     this.cache.set(cacheKey, result, ttl);
     return result;
   }
@@ -46,7 +50,7 @@ export class DdbClient {
     const result = await this.request<T>(url, {
       method: "POST",
       body: JSON.stringify(body),
-    });
+    }, false);
     if (invalidateCacheKeys) {
       for (const key of invalidateCacheKeys) {
         this.cache.invalidate(key);
@@ -59,7 +63,7 @@ export class DdbClient {
     const result = await this.request<T>(url, {
       method: "PUT",
       body: JSON.stringify(body),
-    });
+    }, false);
     if (invalidateCacheKeys) {
       for (const key of invalidateCacheKeys) {
         this.cache.invalidate(key);
@@ -72,7 +76,7 @@ export class DdbClient {
     const result = await this.request<T>(url, {
       method: "DELETE",
       body: JSON.stringify(body),
-    });
+    }, false);
     if (invalidateCacheKeys) {
       for (const key of invalidateCacheKeys) {
         this.cache.invalidate(key);
@@ -81,13 +85,12 @@ export class DdbClient {
     return result;
   }
 
-  private async requestRaw<T>(url: string, options: RequestInit): Promise<T> {
+  private async requestRaw<T>(url: string, options: RequestInit, idempotent: boolean): Promise<T> {
     await this.rateLimiter.acquire();
 
     return this.circuitBreaker.execute(() =>
       withRetry(async () => {
-        const headers = await this.buildHeaders(url);
-        const response = await guardedFetch(url, { ...options, headers });
+        const response = await this.send(url, options);
 
         if (!response.ok) {
           if (response.status === 401) {
@@ -100,17 +103,16 @@ export class DdbClient {
         }
 
         return (await response.json()) as T;
-      })
+      }, { idempotent })
     );
   }
 
-  private async request<T>(url: string, options: RequestInit): Promise<T> {
+  private async request<T>(url: string, options: RequestInit, idempotent: boolean): Promise<T> {
     await this.rateLimiter.acquire();
 
     return this.circuitBreaker.execute(() =>
       withRetry(async () => {
-        const headers = await this.buildHeaders(url);
-        const response = await guardedFetch(url, { ...options, headers });
+        const response = await this.send(url, options);
 
         if (!response.ok) {
           if (response.status === 401) {
@@ -146,8 +148,23 @@ export class DdbClient {
         }
 
         return json as T;
-      })
+      }, { idempotent })
     );
+  }
+
+  /**
+   * Sends one request. On a 401 the cached bearer token is dropped and the request is
+   * sent once more with a freshly exchanged token (a 401 means it was not processed).
+   */
+  private async send(url: string, options: RequestInit): Promise<Response> {
+    let response: Response | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const headers = await this.buildHeaders(url);
+      response = await guardedFetch(url, { ...options, headers });
+      if (response.status !== 401) return response;
+      clearCobaltTokenCache();
+    }
+    return response as Response;
   }
 
   private async buildHeaders(url: string): Promise<Record<string, string>> {

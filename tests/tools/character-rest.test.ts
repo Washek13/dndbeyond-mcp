@@ -24,7 +24,8 @@ describe("longRest", () => {
     expect(mockClient.get).toHaveBeenCalledWith(
       expect.stringContaining("/character/v5/character/rest/long?characterId=123"),
       expect.any(String),
-      0
+      0,
+      { idempotent: false }
     );
 
     // Should invalidate character cache
@@ -54,7 +55,8 @@ describe("shortRest", () => {
     expect(mockClient.get).toHaveBeenCalledWith(
       expect.stringContaining("/character/v5/character/rest/short?characterId=123"),
       expect.any(String),
-      0
+      0,
+      { idempotent: false }
     );
 
     // Should invalidate character cache

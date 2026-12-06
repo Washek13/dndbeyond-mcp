@@ -8,11 +8,15 @@ vi.mock("../../src/api/auth.js", () => ({
   getAllCookies: vi.fn(),
   buildAuthHeadersFromCookies: vi.fn(),
   getCobaltSession: vi.fn(),
+  clearCobaltTokenCache: vi.fn(),
   buildAuthHeaders: vi.fn(),
 }));
 
 const mockGetCobaltToken = await import("../../src/api/auth.js").then(
   (m) => m.getCobaltToken as ReturnType<typeof vi.fn>
+);
+const mockClearCobaltTokenCache = await import("../../src/api/auth.js").then(
+  (m) => m.clearCobaltTokenCache as ReturnType<typeof vi.fn>
 );
 const mockGetAllCookies = await import("../../src/api/auth.js").then(
   (m) => m.getAllCookies as ReturnType<typeof vi.fn>
@@ -46,6 +50,7 @@ describe("DdbClient", () => {
     global.fetch = mockFetch;
 
     // Default: character-service URL uses bearer tokens
+    mockClearCobaltTokenCache.mockClear();
     mockGetCobaltToken.mockResolvedValue("fake-bearer-token");
     // For non-character-service URLs, provide cookies
     mockGetAllCookies.mockResolvedValue([
@@ -218,18 +223,76 @@ describe("DdbClient", () => {
     });
 
     it("shouldThrowErrorWhenNotAuthenticatedForCookieEndpoints", async () => {
-      vi.useFakeTimers();
       mockGetAllCookies.mockResolvedValue([]);
 
-      const promise = client.get("https://www.dndbeyond.com/api/config/json", "config");
-
-      // Advance past withRetry's exponential backoff delays
-      const expectPromise = expect(promise).rejects.toThrow("Not authenticated. Run setup_auth for instructions.");
-      await vi.runAllTimersAsync();
-      await expectPromise;
+      await expect(client.get("https://www.dndbeyond.com/api/config/json", "config")).rejects.toThrow(
+        "Not authenticated. Run setup_auth for instructions."
+      );
 
       expect(mockFetch).not.toHaveBeenCalled();
-      vi.useRealTimers();
+    });
+
+    it("shouldNotRetryWritesOnServerError", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: "Service Unavailable" });
+
+      await expect(
+        client.post("https://character-service.dndbeyond.com/character/v5/character", { name: "x" })
+      ).rejects.toThrow(HttpError);
+      await expect(
+        client.put("https://character-service.dndbeyond.com/character/v5/character/1", { name: "x" })
+      ).rejects.toThrow(HttpError);
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("shouldNotRetryStateChangingGetWhenMarkedNonIdempotent", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 500, statusText: "Server Error" });
+
+      await expect(
+        client.get("https://character-service.dndbeyond.com/rest/long", "rest:1", 0, { idempotent: false })
+      ).rejects.toThrow(HttpError);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("shouldRetryIdempotentGetOnTransientStatus", async () => {
+      vi.useFakeTimers();
+      try {
+        mockFetch
+          .mockResolvedValueOnce({ ok: false, status: 503, statusText: "Service Unavailable" })
+          .mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ success: true, data: { id: 1 } }) });
+
+        const promise = client.get("https://character-service.dndbeyond.com/character/v5/character/1", "character:1");
+        await vi.runAllTimersAsync();
+
+        await expect(promise).resolves.toEqual({ id: 1 });
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shouldNotRetryClientErrors", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 400, statusText: "Bad Request" });
+
+      await expect(
+        client.get("https://character-service.dndbeyond.com/character/v5/character/1", "character:1")
+      ).rejects.toThrow(HttpError);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("shouldClearTokenCacheAndRetryOnceOn401", async () => {
+      mockFetch
+        .mockResolvedValueOnce({ ok: false, status: 401, statusText: "Unauthorized" })
+        .mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ success: true, data: { id: 1 } }) });
+
+      const result = await client.put("https://character-service.dndbeyond.com/character/v5/character/1", { a: 1 });
+
+      expect(result).toEqual({ id: 1 });
+      expect(mockClearCobaltTokenCache).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(client.isAuthExpired).toBe(false);
     });
   });
 

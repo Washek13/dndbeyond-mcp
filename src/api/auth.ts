@@ -212,7 +212,7 @@ export function getCachedTokenTtlSeconds(): number | null {
   return Math.max(0, Math.round((cachedToken.expiresAt - Date.now()) / 1000));
 }
 
-/** Test helper: forget any cached bearer token. */
+/** Forget any cached bearer token (used by tests and after a 401 response). */
 export function clearCobaltTokenCache(): void {
   cachedToken = null;
 }

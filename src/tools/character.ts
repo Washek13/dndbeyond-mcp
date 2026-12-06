@@ -1485,7 +1485,8 @@ export async function longRest(
   await client.get<unknown>(
     ENDPOINTS.character.rest.long(params.characterId),
     `rest:long:${params.characterId}:${Date.now()}`,
-    0
+    0,
+    { idempotent: false } // state-changing GET: never auto-retry
   );
   client.invalidateCache(`character:${params.characterId}`);
 
@@ -1507,7 +1508,8 @@ export async function shortRest(
   await client.get<unknown>(
     ENDPOINTS.character.rest.short(params.characterId),
     `rest:short:${params.characterId}:${Date.now()}`,
-    0
+    0,
+    { idempotent: false } // state-changing GET: never auto-retry
   );
   client.invalidateCache(`character:${params.characterId}`);
 
