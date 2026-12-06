@@ -544,3 +544,75 @@ describe("getMonster", () => {
     expect(text).not.toContain("Condition Immunities");
   });
 });
+
+describe("locked (content not owned) monsters", () => {
+  const LOCKED = {
+    ...MOCK_MONSTER,
+    id: 900,
+    name: "Goblin Sniper",
+    armorClass: 0,
+    averageHitPoints: 0,
+    passivePerception: 0,
+    hitPointDice: { diceCount: 0, diceValue: 0, fixedValue: 0, diceString: "d0" },
+    stats: [],
+    senses: [],
+  };
+
+  it("search marks locked monsters and keeps full stats for owned ones", async () => {
+    const mc = createRoutingMockClient([
+      {
+        accessType: { "900": 4, "17100": 1 },
+        pagination: { take: 20, skip: 0, currentPage: 1, pages: 1, total: 2 },
+        data: [LOCKED, MOCK_MONSTER],
+      },
+    ]);
+    const text = (await searchMonsters(mc, { name: "goblin" })).content[0].text;
+    const sniper = text.split("\n").find((l) => l.includes("Goblin Sniper"))!;
+    expect(sniper).toContain("locked (content not owned)");
+    expect(sniper).not.toContain("AC 0");
+    expect(sniper).not.toContain("0 HP");
+    const goblin = text.split("\n").find((l) => l.includes("**Goblin**"))!;
+    expect(goblin).toContain("AC 15, 7 HP");
+    expect(goblin).not.toContain("locked");
+  });
+
+  it("a monster with zero stats but accessType 1 is not treated as locked", async () => {
+    const mc = createRoutingMockClient([
+      {
+        accessType: { "900": 1 },
+        pagination: { take: 20, skip: 0, currentPage: 1, pages: 1, total: 1 },
+        data: [LOCKED],
+      },
+    ]);
+    const text = (await searchMonsters(mc, { name: "goblin" })).content[0].text;
+    expect(text).not.toContain("locked");
+  });
+
+  function detailClient(accessType: number, monster: unknown) {
+    const getRaw = vi.fn(async (url: string) => {
+      if (url.includes("config")) return MOCK_CONFIG;
+      if (url.includes("900") || url.includes("17100")) return { accessType, data: monster };
+      return {
+        accessType: { "900": 4, "17100": 1 },
+        pagination: { take: 20, skip: 0, currentPage: 1, pages: 1, total: 1 },
+        data: [monster],
+      };
+    });
+    return { get: vi.fn(), getRaw } as unknown as DdbClient;
+  }
+
+  it("get_monster omits zeroed AC/HP/Perception and states the ownership requirement", async () => {
+    const text = (await getMonster(detailClient(4, LOCKED), { monsterName: "Goblin Sniper" })).content[0].text;
+    expect(text).toContain("requires content ownership");
+    expect(text).not.toContain("Armor Class");
+    expect(text).not.toContain("Hit Points");
+    expect(text).not.toContain("passive Perception");
+  });
+
+  it("get_monster prints full stat block for owned content", async () => {
+    const text = (await getMonster(detailClient(1, MOCK_MONSTER), { monsterName: "Goblin" })).content[0].text;
+    expect(text).toContain("**Armor Class** 15");
+    expect(text).toContain("passive Perception 9");
+    expect(text).not.toContain("requires content ownership");
+  });
+});

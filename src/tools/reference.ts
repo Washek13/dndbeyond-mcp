@@ -683,6 +683,8 @@ export async function searchMonsters(
   const sourceId = resolvedId !== undefined ? resolvedId.toString() : undefined;
 
   let allMonsters: DdbMonster[] = [];
+  // Monster ids whose stat block is locked (accessType 4 = restricted, see docs/api-research.md).
+  const lockedIds = new Set<number>();
   let totalInDataset = 0;
   let pagesSearched = 0;
   const maxPages = shouldPaginate ? 10 : 1; // Fetch up to 10 pages (200 results) when filtering
@@ -701,6 +703,9 @@ export async function searchMonsters(
         break; // No more results
       }
 
+      for (const [id, level] of Object.entries(response.accessType ?? {})) {
+        if (level === 4) lockedIds.add(Number(id));
+      }
       allMonsters.push(...response.data);
       pagesSearched++;
 
@@ -774,7 +779,9 @@ export async function searchMonsters(
     // monsters rendered indistinguishably when no edition was requested.
     const editionTag = editionSuffix(m.isLegacy, params.edition);
     lines.push(
-      `- **${m.name}**${homebrewTag}${editionTag} — CR ${crStr}, ${sizeName} ${typeName}, AC ${m.armorClass}, ${m.averageHitPoints} HP${m.isLegendary ? " ★" : ""}`
+      `- **${m.name}**${homebrewTag}${editionTag} — CR ${crStr}, ${sizeName} ${typeName}, ${
+        lockedIds.has(m.id) ? "locked (content not owned)" : `AC ${m.armorClass}, ${m.averageHitPoints} HP`
+      }${m.isLegendary ? " ★" : ""}`
     );
   }
 
@@ -832,12 +839,17 @@ export async function getMonster(
   const sizeName = SIZE_MAP[m.sizeId] ?? "Unknown";
   const alignment = alignMap.get(m.alignmentId) ?? "Unaligned";
 
+  // Locked content: the API returns zeroed stats (AC 0, 0 HP, Perception 0), so don't print them.
+  const locked = detailResponse.accessType === 4 && (!m.stats || m.stats.length === 0);
+
   const lines: string[] = [];
   lines.push(`# ${m.name}${editionHeaderLabel(m.isLegacy)}`);
   lines.push(`*${sizeName} ${typeName}, ${alignment}*\n`);
 
-  lines.push(`**Armor Class** ${m.armorClass}${m.armorClassDescription ? " " + m.armorClassDescription.trim() : ""}`);
-  lines.push(`**Hit Points** ${m.averageHitPoints}${m.hitPointDice?.diceString ? " (" + m.hitPointDice.diceString + ")" : ""}`);
+  if (!locked) {
+    lines.push(`**Armor Class** ${m.armorClass}${m.armorClassDescription ? " " + m.armorClassDescription.trim() : ""}`);
+    lines.push(`**Hit Points** ${m.averageHitPoints}${m.hitPointDice?.diceString ? " (" + m.hitPointDice.diceString + ")" : ""}`);
+  }
 
   // Speed
   if (m.movements && m.movements.length > 0) {
@@ -904,9 +916,9 @@ export async function getMonster(
       const name = senseMap.get(s.senseId) ?? "Unknown";
       return `${name} ${s.notes}`;
     });
-    senseStrs.push(`passive Perception ${m.passivePerception}`);
-    lines.push(`**Senses** ${senseStrs.join(", ")}`);
-  } else {
+    if (!locked) senseStrs.push(`passive Perception ${m.passivePerception}`);
+    if (senseStrs.length > 0) lines.push(`**Senses** ${senseStrs.join(", ")}`);
+  } else if (!locked) {
     lines.push(`**Senses** passive Perception ${m.passivePerception}`);
   }
 
@@ -955,7 +967,7 @@ export async function getMonster(
   }
 
   // Restricted content notice
-  if (detailResponse.accessType === 4 && (!m.stats || m.stats.length === 0)) {
+  if (locked) {
     lines.push("\n---\n*This monster's full stat block requires content ownership on D&D Beyond.*");
   }
 

@@ -65,3 +65,9 @@ Date: 2026-12-06. Scope: whole tree at the commit that adds this file.
 ## Poznámka česky
 Audit provedl nezávislý agent (Opus), který kód nepsal; nálezy byly opraveny. Testy běží jen proti mockům.
 Nic nebylo ověřeno proti skutečnému účtu ani službě D&D Beyond; zápisové nástroje nechte za potvrzováním.
+
+## Addendum: locked monster formatting
+`search_monsters` now prints `locked (content not owned)` instead of `AC 0, 0 HP`, and `get_monster` omits the zeroed AC, HP and
+passive Perception for locked records (signal: `accessType === 4`, documented in `docs/api-research.md`; stat-less detail
+records only). This is an output-formatting change only: no new network calls, hosts or write paths. Covered by mock tests;
+the `accessType` semantics are taken from the existing docs and the existing restricted-content check, not re-verified live.
