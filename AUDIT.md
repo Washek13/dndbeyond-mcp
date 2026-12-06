@@ -57,7 +57,7 @@ Date: 2026-12-06. Scope: whole tree at the commit that adds this file.
 - **Condition ids** (Exhaustion = 4, from grahamethompson, vs 15 in other forks): see `docs/CONDITIONS.md`.
 - `DdbLimitedUse.resetType` meaning (1 = long vs short rest) unresolved; no code reads the numeric value.
 - Whether embedded SRD text needs CC-BY-4.0 attribution (open item in `docs/PORTING-NOTES.md`).
-- The copyright holder of the upstream MIT licence is unverified (upstream has no LICENSE file; text copied from a fork).
+- The copyright holder of the original repo (AlexWorland/dndbeyond-mcp) MIT licence is unverified (it has no LICENSE file; text copied from a fork).
 - Static review cannot prove absence of bugs; the Opus audit was one pass. Dependencies (MCP SDK, zod, vitest, ...) were
   not source-audited, only checked via lockfile and `npm audit`.
 - Use may violate the D&D Beyond Terms of Service (unofficial, reverse-engineered APIs).

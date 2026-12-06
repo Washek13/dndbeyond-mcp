@@ -1122,7 +1122,7 @@ interface AddConditionParams {
 /**
  * D&D Beyond condition ids. Alphabetical order, Exhaustion is 4.
  *
- * Two different tables circulate in the forks of this project: the original upstream
+ * Two different tables circulate in the forks of this project: the original repo (AlexWorland/dndbeyond-mcp)
  * table (dfc4aa0: 4 = Frightened ... 15 = Exhaustion, copied unchanged by the elsoybean,
  * AlbanT, jbeker and skorokithakis forks) and grahamethompson's corrected table (0b9b9cb:
  * 4 = Exhaustion ... 15 = Unconscious). This code uses the second one: it matches the
