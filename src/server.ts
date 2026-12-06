@@ -32,6 +32,8 @@ import {
   resolveChoices,
   setInspiration,
   addCondition,
+  describeConditionIds,
+  EXHAUSTION_CONDITION_ID,
   removeCondition,
   setSpecies,
   setAbilityScore,
@@ -208,11 +210,11 @@ export async function buildServer(
 
   server.tool(
     "add_condition",
-    "Apply a condition to a character. Condition IDs: 1=Blinded, 2=Charmed, 3=Deafened, 4=Frightened, 5=Grappled, 6=Incapacitated, 7=Invisible, 8=Paralyzed, 9=Petrified, 10=Poisoned, 11=Prone, 12=Restrained, 13=Stunned, 14=Unconscious, 15=Exhaustion (use level 1-6)",
+    `Apply a condition to a character. Condition IDs: ${describeConditionIds()} (Exhaustion takes a level 1-6)`,
     {
       characterId: z.coerce.number().describe("The character ID"),
       conditionId: z.coerce.number().describe("Condition ID (1-15)"),
-      level: z.coerce.number().optional().describe("Exhaustion level (1-6). Only used for Exhaustion (conditionId=15)."),
+      level: z.coerce.number().optional().describe("Exhaustion level (1-6). Only used for Exhaustion (conditionId=" + EXHAUSTION_CONDITION_ID + ")."),
     },
     async (params) =>
       addCondition(client, {
@@ -224,7 +226,7 @@ export async function buildServer(
 
   server.tool(
     "remove_condition",
-    "Remove a condition from a character. Condition IDs: 1=Blinded, 2=Charmed, 3=Deafened, 4=Frightened, 5=Grappled, 6=Incapacitated, 7=Invisible, 8=Paralyzed, 9=Petrified, 10=Poisoned, 11=Prone, 12=Restrained, 13=Stunned, 14=Unconscious, 15=Exhaustion",
+    `Remove a condition from a character. Condition IDs: ${describeConditionIds()}`,
     {
       characterId: z.coerce.number().describe("The character ID"),
       conditionId: z.coerce.number().describe("Condition ID (1-15)"),

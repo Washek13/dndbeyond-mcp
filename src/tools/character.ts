@@ -1186,12 +1186,34 @@ interface AddConditionParams {
   level?: number | null;
 }
 
-const CONDITION_NAMES: Record<number, string> = {
-  1: "Blinded", 2: "Charmed", 3: "Deafened", 4: "Frightened",
-  5: "Grappled", 6: "Incapacitated", 7: "Invisible", 8: "Paralyzed",
-  9: "Petrified", 10: "Poisoned", 11: "Prone", 12: "Restrained",
-  13: "Stunned", 14: "Unconscious", 15: "Exhaustion",
+/**
+ * D&D Beyond condition ids. Alphabetical order, Exhaustion is 4.
+ *
+ * Two different tables circulate in the forks of this project: the original upstream
+ * table (dfc4aa0: 4 = Frightened ... 15 = Exhaustion, copied unchanged by the elsoybean,
+ * AlbanT, jbeker and skorokithakis forks) and grahamethompson's corrected table (0b9b9cb:
+ * 4 = Exhaustion ... 15 = Unconscious). This code uses the second one: it matches the
+ * alphabetical order of the ids in DDB's /api/config/json condition list (his test fixture
+ * has Exhaustion as definition id 4) and his docs list it as part of the verified
+ * contract. It has NOT been checked against the live API by this fork's maintainers.
+ * See docs/CONDITIONS.md.
+ */
+export const CONDITION_NAMES: Record<number, string> = {
+  1: "Blinded", 2: "Charmed", 3: "Deafened", 4: "Exhaustion",
+  5: "Frightened", 6: "Grappled", 7: "Incapacitated", 8: "Invisible",
+  9: "Paralyzed", 10: "Petrified", 11: "Poisoned", 12: "Prone",
+  13: "Restrained", 14: "Stunned", 15: "Unconscious",
 };
+
+/** The only condition that takes a level (1-6). */
+export const EXHAUSTION_CONDITION_ID = 4;
+
+/** "1=Blinded, 2=Charmed, ..." for tool descriptions, derived from CONDITION_NAMES. */
+export function describeConditionIds(): string {
+  return Object.entries(CONDITION_NAMES)
+    .map(([id, name]) => `${id}=${name}`)
+    .join(", ");
+}
 
 export async function addCondition(
   client: DdbClient,
