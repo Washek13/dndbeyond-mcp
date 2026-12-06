@@ -3,6 +3,63 @@ import { CircuitBreaker, RateLimiter, withRetry, HttpError } from "../resilience
 import { getCobaltToken, getAllCookies, clearCobaltTokenCache } from "./auth.js";
 import { assertAllowedUrl, guardedFetch } from "./guard.js";
 
+// Character-service sheet URLs: /character/v5/character/{id}, but not /character/v5/character/rest/...
+const CHARACTER_URL_PATTERN = /\/character\/v5\/character\/\d+(?:[/?#]|$)/;
+
+/** Reads a `message` field from a JSON error body, if the upstream sent one. */
+async function readBodyMessage(response: Response): Promise<string | undefined> {
+  try {
+    const text = await response.text();
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && "message" in parsed) {
+      const message = (parsed as { message: unknown }).message;
+      if (typeof message === "string" && message.trim() !== "") return message.trim();
+    }
+  } catch {
+    // Body missing, not JSON, or already consumed: the status alone is enough.
+  }
+  return undefined;
+}
+
+/**
+ * Builds the HttpError for a non-OK upstream response. The status code always stays in
+ * the message so callers and logs can still see it; statuses that drive retry or
+ * circuit-breaker behaviour are unchanged (the HttpError keeps the numeric status).
+ */
+async function httpErrorFor(response: Response, url: string): Promise<HttpError> {
+  const status = response.status;
+  let message: string;
+
+  switch (true) {
+    case status === 400: {
+      const detail = await readBodyMessage(response);
+      message = `D&D Beyond rejected the request (HTTP 400)${detail ? `: ${detail}` : ". Check the IDs and values sent."}`;
+      break;
+    }
+    case status === 401:
+      message = "D&D Beyond session is not authorized (HTTP 401). Run setup_auth to sign in again.";
+      break;
+    case status === 403:
+      message = CHARACTER_URL_PATTERN.test(url)
+        ? "Character not found or not accessible to this account (HTTP 403)"
+        : "Access denied by D&D Beyond (HTTP 403). This account may not have access to that resource.";
+      break;
+    case status === 404:
+      message = "Not found \u2014 it may have been deleted (HTTP 404)";
+      break;
+    case status === 429:
+      message = "D&D Beyond is rate limiting requests (HTTP 429). Try again shortly.";
+      break;
+    case status >= 500:
+      message = `D&D Beyond server error (HTTP ${status}). The service may be temporarily unavailable; try again shortly.`;
+      break;
+    default:
+      message = `D&D Beyond API error: ${status} ${response.statusText}`;
+  }
+
+  return new HttpError(message, status);
+}
+
 export class DdbClient {
   private authExpired = false;
 
@@ -96,10 +153,7 @@ export class DdbClient {
           if (response.status === 401) {
             this.authExpired = true;
           }
-          throw new HttpError(
-            `D&D Beyond API error: ${response.status} ${response.statusText}`,
-            response.status,
-          );
+          throw await httpErrorFor(response, url);
         }
 
         return (await response.json()) as T;
@@ -118,10 +172,7 @@ export class DdbClient {
           if (response.status === 401) {
             this.authExpired = true;
           }
-          throw new HttpError(
-            `D&D Beyond API error: ${response.status} ${response.statusText}`,
-            response.status,
-          );
+          throw await httpErrorFor(response, url);
         }
 
         const json = await response.json();
@@ -135,7 +186,7 @@ export class DdbClient {
           if ("success" in json) {
             if (!json.success) {
               throw new HttpError(
-                `D&D Beyond API error: ${json.message || "Unknown error"}`,
+                `D&D Beyond rejected the request (HTTP 400): ${json.message || "Unknown error"}`,
                 400,
               );
             }

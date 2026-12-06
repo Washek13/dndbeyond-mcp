@@ -417,14 +417,25 @@ describe("updateCurrency", () => {
       ...mockCharacter,
       currencies: { cp: 1, sp: 2, ep: 3, gp: 100, pp: 5 },
     });
-    const result = await updateCurrency(mockClient, { characterId: 123, currency: "sp", delta: -5 });
+    const result = await updateCurrency(mockClient, { characterId: 123, currency: "sp", delta: -2 });
 
     expect(mockClient.put).toHaveBeenCalledWith(
       "https://character-service.dndbeyond.com/character/v5/inventory/currency/silver",
       { characterId: 123, amount: 0 },
       ["character:123"]
     );
-    expect(result.content[0].text).toContain("Spent 5 SP (2 → 0)");
+    expect(result.content[0].text).toContain("Spent 2 SP (2 → 0)");
+  });
+
+  it("rejects overspending instead of clamping to 0", async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      ...mockCharacter,
+      currencies: { cp: 1, sp: 2, ep: 3, gp: 100, pp: 5 },
+    });
+    const result = await updateCurrency(mockClient, { characterId: 123, currency: "sp", delta: -5 });
+
+    expect(mockClient.put).not.toHaveBeenCalled();
+    expect(result.content[0].text).toContain("only has 2 SP");
   });
 
   it("should update all currency types", async () => {

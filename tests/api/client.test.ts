@@ -187,7 +187,92 @@ describe("DdbClient", () => {
       ).rejects.toThrow(HttpError);
       await expect(
         client.get("https://character-service.dndbeyond.com/character/v5/character/999", "character:999")
-      ).rejects.toThrow("D&D Beyond API error: 404 Not Found");
+      ).rejects.toThrow("Not found \u2014 it may have been deleted (HTTP 404)");
+    });
+
+    it("shouldExplainInaccessibleCharacterOn403", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 403, statusText: "Forbidden" });
+
+      const error = await client
+        .get("https://character-service.dndbeyond.com/character/v5/character/999", "character:999")
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(HttpError);
+      expect((error as HttpError).statusCode).toBe(403);
+      expect((error as HttpError).message).toBe(
+        "Character not found or not accessible to this account (HTTP 403)",
+      );
+    });
+
+    it("shouldUseGenericAccessMessageOn403ForNonCharacterUrls", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 403, statusText: "Forbidden" });
+
+      const error = await client
+        .get("https://character-service.dndbeyond.com/character/v5/character/rest/long", "rest:1", 0, { idempotent: false })
+        .catch((e: unknown) => e);
+
+      expect((error as HttpError).statusCode).toBe(403);
+      expect((error as HttpError).message).toBe(
+        "Access denied by D&D Beyond (HTTP 403). This account may not have access to that resource.",
+      );
+    });
+
+    it("shouldIncludeUpstreamMessageOn400", async () => {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        text: vi.fn().mockResolvedValue(JSON.stringify({ message: "characterId is not valid" })),
+      });
+
+      const error = await client
+        .get("https://character-service.dndbeyond.com/character/v5/character/abc", "character:abc")
+        .catch((e: unknown) => e);
+
+      expect((error as HttpError).statusCode).toBe(400);
+      expect((error as HttpError).message).toBe(
+        "D&D Beyond rejected the request (HTTP 400): characterId is not valid",
+      );
+    });
+
+    it("shouldGiveActionableMessageOn400WithoutBodyMessage", async () => {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        text: vi.fn().mockResolvedValue("<html>oops</html>"),
+      });
+
+      const error = await client
+        .get("https://character-service.dndbeyond.com/character/v5/character/abc", "character:abc")
+        .catch((e: unknown) => e);
+
+      expect((error as HttpError).message).toBe(
+        "D&D Beyond rejected the request (HTTP 400). Check the IDs and values sent.",
+      );
+    });
+
+    it("shouldDescribeServerErrorsWithStatusCode", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 500, statusText: "Internal Server Error" });
+
+      const error = await client
+        .get("https://character-service.dndbeyond.com/character/v5/character/1", "character:1", 0, { idempotent: false })
+        .catch((e: unknown) => e);
+
+      expect((error as HttpError).statusCode).toBe(500);
+      expect((error as HttpError).message).toMatch(/^D&D Beyond server error \(HTTP 500\)/);
+    });
+
+    it("shouldKeepRetryableStatusCodesOnHttpError", async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: "Service Unavailable" });
+
+      const error = await client
+        .post("https://character-service.dndbeyond.com/character/v5/character", { name: "x" })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(HttpError);
+      expect((error as HttpError).statusCode).toBe(503);
+      expect((error as HttpError).message).toContain("(HTTP 503)");
     });
 
     it("shouldSetAuthExpiredFlagWhen401Response", async () => {

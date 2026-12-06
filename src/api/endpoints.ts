@@ -52,6 +52,8 @@ export const ENDPOINTS = {
     updateAppearance: (field: string) => `${DDB_CHARACTER_SERVICE}/character/v5/description/${field}`,
     inventory: {
       addItems: () => `${DDB_CHARACTER_SERVICE}/character/v5/inventory/item`,
+      // PUT { characterId, id: <inventory entry id>, quantity }. Verified live 2026-12-06.
+      setQuantity: () => `${DDB_CHARACTER_SERVICE}/character/v5/inventory/item/quantity`,
       setGold: () => `${DDB_CHARACTER_SERVICE}/character/v5/inventory/currency/gold`,
       // One endpoint per coin, body { characterId, amount }: the same shape as setGold.
       // Per grahamethompson's docs/api; AlbanT instead PUTs all five coins to

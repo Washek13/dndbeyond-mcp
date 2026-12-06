@@ -2,6 +2,8 @@ import { DdbClient } from "../api/client.js";
 import { SpellSearchParams, MonsterSearchParams, ItemSearchParams, FeatSearchParams, ClassSearchParams, RaceSearchParams, BackgroundSearchParams, ClassFeatureSearchParams, RacialTraitSearchParams, SubclassSearchParams, Edition } from "../types/reference.js";
 import { DdbCharacter, DdbSpell } from "../types/character.js";
 import { ENDPOINTS } from "../api/endpoints.js";
+import { fuzzyMatch } from "../utils/fuzzy-match.js";
+import { cleanText, dedupeLevelPrefix } from "../utils/text-clean.js";
 
 interface ToolResult {
   [key: string]: unknown;
@@ -366,7 +368,6 @@ export async function getSpell(
   params: { spellName: string; edition?: Edition; campaignId?: number },
   _characterIds?: number[]
 ): Promise<ToolResult> {
-  const searchName = params.spellName.toLowerCase();
   let allSpells: DdbSpell[];
   try {
     allSpells = await loadSpellCompendium(client, params.campaignId);
@@ -375,26 +376,21 @@ export async function getSpell(
     return { content: [{ type: "text", text: message }] };
   }
 
-  // Candidate matches: exact name first, else partial. A spell can have both a
-  // 2014 (isLegacy) and a 2024 variant, so there may be more than one.
-  const exact = allSpells.filter((s) => s.definition.name.toLowerCase() === searchName);
-  const candidates = exact.length > 0
-    ? exact
-    : allSpells.filter((s) => s.definition.name.toLowerCase().includes(searchName));
-
-  if (candidates.length === 0) {
+  // A spell can have both a 2014 (isLegacy) and a 2024 variant: resolveByName
+  // picks the one matching the requested edition (noting when it can't) and
+  // offers "did you mean" names when nothing matches.
+  const resolved = resolveByName(allSpells.map(asEditionRanked), params.spellName, params.edition);
+  if (!resolved.picked) {
     return {
       content: [
-        { type: "text", text: `Spell "${params.spellName}" not found in the compendium.` },
+        { type: "text", text: notFoundText("Spell", params.spellName, resolved.suggestions, params.campaignId).replace("not found.", "not found in the compendium.") },
       ],
     };
   }
 
-  // Pick the variant matching the requested edition (2024 = non-legacy, 2014 =
-  // legacy); fall back to whatever exists if only one edition is present.
-  const spell = pickByEdition(candidates.map(asEditionRanked), params.edition);
-
-  return formatSpellDetails(spell);
+  const result = formatSpellDetails(resolved.picked);
+  result.content[0].text += resolved.note;
+  return result;
 }
 
 function formatSpellDetails(spell: DdbSpell): ToolResult {
@@ -474,16 +470,15 @@ function getOrdinalSuffix(n: number): string {
 
 function stripHtml(html: string): string {
   if (!html) return "";
-  return html
+  const noTags = html
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/p>/gi, "\n")
     .replace(/<\/li>/gi, "\n")
     .replace(/<li>/gi, "• ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
+    .replace(/<[^>]+>/g, "");
+  // Entities and DDB template placeholders ({{proficiency#signed}}…) are
+  // handled after tags are gone, so a decoded "&lt;" can't be taken for a tag.
+  return cleanText(noTags)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -608,7 +603,7 @@ function withLegacyFlag<T extends { sources?: Array<{ sourceId: number }> }>(
  * "[edition unknown]", regardless of whether an edition was requested: a
  * confident-looking [2014]/[2024] tag here would be worse than no tag, since
  * the row's true edition is not actually known. Otherwise: with no edition
- * requested, legacy entries are tagged "(Legacy)" so same-name 2014/2024 rows
+ * requested, legacy entries are tagged "[2014]" so same-name 2014/2024 rows
  * (e.g. two "Fighter" classes) stay distinguishable; with an edition
  * requested, results have already been collapsed to one row per name, so the
  * tag only appears when that row had to fall back to the other edition
@@ -622,7 +617,7 @@ function editionSuffix(isLegacy: boolean | undefined, edition?: Edition): string
     // away a missing value.
     return Boolean(isLegacy) !== (edition === "2014") ? (isLegacy ? " [2014]" : " [2024]") : "";
   }
-  return isLegacy ? " *(Legacy)*" : "";
+  return isLegacy ? " [2014]" : "";
 }
 
 /**
@@ -635,6 +630,76 @@ function editionSuffix(isLegacy: boolean | undefined, edition?: Edition): string
 function editionHeaderLabel(isLegacy: boolean | undefined): string {
   if (isLegacy === undefined) return " *(edition undetermined)*";
   return isLegacy ? " *(2014)*" : " *(2024)*";
+}
+
+/**
+ * "Did you mean" candidates for a failed name lookup, via Levenshtein distance
+ * (the threshold scales with the query length so short names don't match
+ * everything) plus plain substring/prefix hits. Returns at most 5 distinct names.
+ */
+function didYouMean(query: string, names: string[]): string[] {
+  const unique = [...new Set(names.filter(Boolean))];
+  const q = query.toLowerCase().trim();
+  if (!q) return [];
+  const threshold = Math.max(1, Math.min(3, Math.floor(q.length / 3)));
+  const fuzzy = fuzzyMatch(query, unique, threshold);
+  const loose = unique.filter((n) => {
+    const l = n.toLowerCase();
+    return l.includes(q) || (q.length >= 4 && q.includes(l));
+  });
+  return [...new Set([...fuzzy, ...loose])].slice(0, 5);
+}
+
+/**
+ * Uniform not-found text for get_* lookups. The compendium endpoints simply omit
+ * content from unowned sourcebooks (there is no "locked" marker on them), so
+ * "does not exist" and "exists but is not owned" cannot be told apart from the
+ * response alone — the message says so and points at campaignId, which widens
+ * the view to content a DM shared. Always contains "not found".
+ */
+function notFoundText(kind: string, query: string, suggestions: string[], campaignId?: number): string {
+  const lines = [`${kind} "${query}" not found.`];
+  if (suggestions.length > 0) lines.push(`Did you mean: ${suggestions.join(", ")}?`);
+  lines.push("It may not exist, or it may be unavailable to this account (unowned sourcebook?).");
+  if (!campaignId) {
+    lines.push("If a DM in one of your campaigns owns it, retry with campaignId to include content shared with that campaign.");
+  }
+  return lines.join(" ");
+}
+
+interface NameResolution<T> {
+  picked?: T;
+  /** Edition-fallback note (empty when the requested edition was found or none requested). */
+  note: string;
+  suggestions: string[];
+}
+
+/**
+ * Shared name lookup for get_* handlers: exact name match first, else substring;
+ * then pickByEdition. When the caller asked for a specific edition and only
+ * the other one exists, `note` says so (and lists same-named-prefix entries of
+ * the requested edition, e.g. 2014 "High Elf" for a 2014 "Elf" request).
+ * When nothing matches, `suggestions` holds "did you mean" names.
+ */
+function resolveByName<T extends EditionRanked>(all: T[], query: string, edition?: Edition): NameResolution<T> {
+  const q = query.toLowerCase();
+  const exact = all.filter((c) => c.name.toLowerCase() === q);
+  const candidates = exact.length > 0 ? exact : all.filter((c) => c.name.toLowerCase().includes(q));
+  if (candidates.length === 0) {
+    return { note: "", suggestions: didYouMean(query, all.map((c) => c.name)) };
+  }
+  const picked = pickByEdition(candidates, edition);
+  let note = "";
+  if (edition && picked.isLegacy !== undefined && Boolean(picked.isLegacy) !== (edition === "2014")) {
+    const shown = picked.isLegacy ? "2014" : "2024";
+    const alt = [...new Set(
+      all
+        .filter((c) => c.isLegacy !== undefined && Boolean(c.isLegacy) === (edition === "2014") && c.name.toLowerCase().includes(q))
+        .map((c) => c.name),
+    )].slice(0, 5);
+    note = `\n\n*Note: no ${edition} version of "${picked.name}" is available (it may not exist or its sourcebook may be unowned); showing the ${shown} version.${alt.length ? ` ${edition} entries with a similar name: ${alt.join(", ")}.` : ""}*`;
+  }
+  return { picked, note, suggestions: [] };
 }
 
 /**
@@ -661,10 +726,21 @@ function campaignCacheKey(base: string, campaignId?: number): string {
   return campaignId ? `${base}:campaign:${campaignId}` : base;
 }
 
+/** Rows printed per search_monsters call; the rest are summarised as "N more". */
+const MONSTER_RESULT_LIMIT = 50;
+/** Page size used when a filter forces a full scan of the monster index. */
+const MONSTER_SCAN_PAGE_SIZE = 100;
+/** Safety cap on scan requests (100 monsters each) so a filter can't loop forever. */
+const MONSTER_SCAN_MAX_PAGES = 80;
+const MONSTER_SCAN_CONCURRENCY = 4;
+
 /**
  * Search for monsters by name.
- * When CR/type/size filters are provided without a name search, fetches multiple pages
- * to improve match reliability (up to 200 monsters across 10 pages).
+ * The monster endpoint only filters server-side by name/source/homebrew, so CR,
+ * type and size filters are applied client-side. When any of them is given, the
+ * whole matching index is paged through (filters are applied before any output
+ * cap, never to just the first N monsters), then at most MONSTER_RESULT_LIMIT
+ * rows are shown with a "N more, narrow your filter" note.
  */
 export async function searchMonsters(
   client: DdbClient,
@@ -672,7 +748,7 @@ export async function searchMonsters(
 ): Promise<ToolResult> {
   const searchTerm = params.name || "";
   const hasFilters = params.cr !== undefined || params.type !== undefined || params.size !== undefined;
-  const shouldPaginate = hasFilters && !searchTerm;
+  const shouldPaginate = hasFilters;
 
   const config = await getGameConfig(client);
   const crMap = new Map(config.challengeRatings.map((cr) => [cr.id, cr]));
@@ -682,39 +758,59 @@ export async function searchMonsters(
   const resolvedId = resolveSourceId(config, params.source);
   const sourceId = resolvedId !== undefined ? resolvedId.toString() : undefined;
 
-  let allMonsters: DdbMonster[] = [];
+  const allMonsters: DdbMonster[] = [];
   // Monster ids whose stat block is locked (accessType 4 = restricted, see docs/api-research.md).
   const lockedIds = new Set<number>();
   let totalInDataset = 0;
   let pagesSearched = 0;
-  const maxPages = shouldPaginate ? 10 : 1; // Fetch up to 10 pages (200 results) when filtering
+  let scanTruncated = false;
 
-  // Fetch multiple pages if we're filtering without a name search
-  for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
-    const skip = pageIdx * 20;
-    const url = ENDPOINTS.monster.search(searchTerm, skip, 20, params.showHomebrew, sourceId);
-    const cacheKey = `monsters:search:${searchTerm}:${skip}:${params.showHomebrew ?? false}:${sourceId ?? ""}`;
-
+  const take = shouldPaginate ? MONSTER_SCAN_PAGE_SIZE : 20;
+  const fetchPage = async (pageIdx: number): Promise<MonsterServiceResponse | undefined> => {
+    const skip = pageIdx * take;
+    const url = ENDPOINTS.monster.search(searchTerm, skip, take, params.showHomebrew, sourceId);
+    const cacheKey = `monsters:search:${searchTerm}:${skip}:${take}:${params.showHomebrew ?? false}:${sourceId ?? ""}`;
     try {
-      const response = await client.getRaw<MonsterServiceResponse>(url, cacheKey, 86_400_000);
-      totalInDataset = response.pagination.total;
-
-      if (!response.data || response.data.length === 0) {
-        break; // No more results
-      }
-
-      for (const [id, level] of Object.entries(response.accessType ?? {})) {
-        if (level === 4) lockedIds.add(Number(id));
-      }
-      allMonsters.push(...response.data);
-      pagesSearched++;
-
-      // Stop if we've reached the end of available data
-      if (allMonsters.length >= totalInDataset) {
-        break;
-      }
+      return await client.getRaw<MonsterServiceResponse>(url, cacheKey, 86_400_000);
     } catch {
-      break; // Stop on error
+      return undefined;
+    }
+  };
+  const absorb = (response: MonsterServiceResponse | undefined): boolean => {
+    if (!response?.data || response.data.length === 0) return false;
+    for (const [id, level] of Object.entries(response.accessType ?? {})) {
+      if (level === 4) lockedIds.add(Number(id));
+    }
+    allMonsters.push(...response.data);
+    pagesSearched++;
+    return true;
+  };
+
+  if (!shouldPaginate) {
+    const page = Math.max(1, params.page ?? 1);
+    const response = await fetchPage(page - 1);
+    if (response?.pagination) totalInDataset = response.pagination.total;
+    absorb(response);
+  } else {
+    const first = await fetchPage(0);
+    if (first?.pagination) totalInDataset = first.pagination.total;
+    if (absorb(first)) {
+      const totalPages = Math.min(
+        Math.ceil(totalInDataset / take),
+        MONSTER_SCAN_MAX_PAGES,
+      );
+      scanTruncated = Math.ceil(totalInDataset / take) > MONSTER_SCAN_MAX_PAGES;
+      for (let start = 1; start < totalPages; start += MONSTER_SCAN_CONCURRENCY) {
+        const idxs: number[] = [];
+        for (let i = start; i < Math.min(start + MONSTER_SCAN_CONCURRENCY, totalPages); i++) idxs.push(i);
+        const responses = await Promise.all(idxs.map(fetchPage));
+        let anyFailed = false;
+        for (const r of responses) if (!absorb(r)) anyFailed = true;
+        if (anyFailed) {
+          scanTruncated = true;
+          break;
+        }
+      }
     }
   }
 
@@ -723,9 +819,8 @@ export async function searchMonsters(
   // Client-side filter by CR if requested
   if (params.cr !== undefined) {
     const targetCr = config.challengeRatings.find((cr) => cr.value === params.cr);
-    if (targetCr) {
-      monsters = monsters.filter((m) => m.challengeRatingId === targetCr.id);
-    }
+    // An unknown CR value matches nothing (rather than silently dropping the filter).
+    monsters = targetCr ? monsters.filter((m) => m.challengeRatingId === targetCr.id) : [];
   }
 
   // Client-side filter by type if requested
@@ -750,8 +845,8 @@ export async function searchMonsters(
   monsters = collapseByEdition(monsters, params.edition);
 
   if (monsters.length === 0) {
-    const hint = shouldPaginate
-      ? "\n\nNote: CR/type/size filters were applied to a limited dataset. For best results, combine filters with a name search term."
+    const hint = shouldPaginate && scanTruncated
+      ? `\n\nNote: only ${allMonsters.length} of ${totalInDataset} monsters could be scanned, so a match may have been missed. Add a name search term to narrow the scan.`
       : "";
     return {
       content: [{ type: "text", text: `No monsters found matching the search criteria.${hint}` }],
@@ -759,16 +854,18 @@ export async function searchMonsters(
   }
 
   const searchInfo = shouldPaginate
-    ? `searched ${allMonsters.length} of ${totalInDataset} total monsters across ${pagesSearched} pages`
-    : `showing results from page 1`;
+    ? `filtered ${allMonsters.length} of ${totalInDataset} monsters`
+    : `showing results from page ${Math.max(1, params.page ?? 1)}`;
 
-  const lines = [`# Monster Search Results (${monsters.length} matches, ${searchInfo})\n`];
+  const totalMatches = monsters.length;
+  const shownMonsters = monsters.slice(0, MONSTER_RESULT_LIMIT);
+  const lines = [`# Monster Search Results (${totalMatches} matches, ${searchInfo})\n`];
 
-  if (shouldPaginate && allMonsters.length < totalInDataset) {
-    lines.push(`*Note: Filters applied to the first ${allMonsters.length} monsters. For comprehensive results, add a name search term.*\n`);
+  if (shouldPaginate && scanTruncated) {
+    lines.push(`*Note: only ${allMonsters.length} of ${totalInDataset} monsters could be scanned; add a name search term for comprehensive results.*\n`);
   }
 
-  for (const m of monsters) {
+  for (const m of shownMonsters) {
     const cr = crMap.get(m.challengeRatingId);
     const crStr = cr ? (cr.value < 1 ? `${cr.value}` : `${cr.value}`) : "?";
     const typeName = typeMap.get(m.typeId) ?? "Unknown";
@@ -781,8 +878,12 @@ export async function searchMonsters(
     lines.push(
       `- **${m.name}**${homebrewTag}${editionTag} — CR ${crStr}, ${sizeName} ${typeName}, ${
         lockedIds.has(m.id) ? "locked (content not owned)" : `AC ${m.armorClass}, ${m.averageHitPoints} HP`
-      }${m.isLegendary ? " ★" : ""}`
+      }${m.isLegendary ? " [Legendary]" : ""}`
     );
+  }
+
+  if (totalMatches > shownMonsters.length) {
+    lines.push(`\n*${totalMatches - shownMonsters.length} more matches not shown — narrow your filter (add name, type, CR, size or source).*`);
   }
 
   return {
@@ -797,22 +898,25 @@ export async function getMonster(
   client: DdbClient,
   params: { monsterName: string; edition?: "2014" | "2024" }
 ): Promise<ToolResult> {
-  // Search for the monster by name — fetch up to 10 so both edition variants are present
-  const searchUrl = ENDPOINTS.monster.search(params.monsterName, 0, 10);
-  const searchCacheKey = `monsters:search:${params.monsterName.toLowerCase()}`;
+  // Search for the monster by name — fetch up to 25 so both edition variants are
+  // present even for short names that also match many other monsters.
+  const searchUrl = ENDPOINTS.monster.search(params.monsterName, 0, 25);
+  const searchCacheKey = `monsters:search:${params.monsterName.toLowerCase()}:take25`;
   const searchResponse = await client.getRaw<MonsterServiceResponse>(searchUrl, searchCacheKey, 86_400_000);
 
   if (!searchResponse.data || searchResponse.data.length === 0) {
     return {
-      content: [{ type: "text", text: `Monster "${params.monsterName}" not found.` }],
+      content: [{ type: "text", text: `Monster "${params.monsterName}" not found. Try a shorter or partial name; locked (unowned) monsters still appear in search, so it most likely does not exist under that name.` }],
     };
   }
 
-  // Pick the edition-matching variant among same-name candidates (exact name first).
+  // Pick the edition-matching variant among same-name candidates (exact name
+  // first, else every search hit — the API's own search already did the matching).
   const searchName = params.monsterName.toLowerCase();
   const exact = searchResponse.data.filter((m) => m.name.toLowerCase() === searchName);
   const candidates = exact.length > 0 ? exact : searchResponse.data;
   const monster = pickByEdition(candidates, params.edition);
+  const editionNote = resolveByName(candidates, monster.name, params.edition).note;
 
   // Fetch full details by ID
   const detailUrl = ENDPOINTS.monster.get(monster.id);
@@ -972,7 +1076,7 @@ export async function getMonster(
   }
 
   return {
-    content: [{ type: "text", text: lines.join("\n") }],
+    content: [{ type: "text", text: lines.join("\n") + editionNote }],
   };
 }
 
@@ -1114,22 +1218,13 @@ export async function getItem(
   const configForEdition = await getGameConfigSafe(client);
   const items = withItemLegacyFlag(configForEdition, itemsRaw ?? []);
 
-  const searchName = params.itemName.toLowerCase();
-
-  // Gather all name matches (exact first, else substring) so we can pick the
-  // edition-correct variant instead of just taking the first hit.
-  let candidates = items.filter((i) => i.name.toLowerCase() === searchName);
-  if (candidates.length === 0) {
-    candidates = items.filter((i) => i.name.toLowerCase().includes(searchName));
-  }
-
-  if (candidates.length === 0) {
+  const resolved = resolveByName(items, params.itemName, params.edition);
+  if (!resolved.picked) {
     return {
-      content: [{ type: "text", text: `Item "${params.itemName}" not found.` }],
+      content: [{ type: "text", text: notFoundText("Item", params.itemName, resolved.suggestions, params.campaignId) }],
     };
   }
-
-  const item = pickByEdition(candidates, params.edition);
+  const item = resolved.picked;
 
   const lines: string[] = [];
   const editionLabel = editionHeaderLabel(item.isLegacy);
@@ -1153,20 +1248,30 @@ export async function getItem(
 
   const configNote = item.isLegacy === undefined ? configUnavailableNote(configForEdition, params.edition) : "";
   return {
-    content: [{ type: "text", text: lines.join("\n") + configNote }],
+    content: [{ type: "text", text: lines.join("\n") + resolved.note + configNote }],
   };
 }
 
+/** Default and maximum page size for list_sources. */
+const LIST_SOURCES_DEFAULT_LIMIT = 50;
+const LIST_SOURCES_MAX_LIMIT = 200;
+
 /**
- * List the account's source books (id + name) as JSON, for client-side pickers.
+ * List the source books (id, short name, full title, category) as JSON:
+ * `{ total, page, pages, limit, ownershipKnown, sources: [...] }`.
  *
- * `nameFilter` narrows the list to sources whose name contains the given text
- * (case-insensitive) — without it, the full list runs to ~53k characters on a
- * typical account (LOW finding from the 2026-09-01 edition-awareness test
- * suite: callers that only needed to check ownership of one or two books were
- * paying that full cost every time).
+ * `nameFilter` narrows the list to sources whose name/title contains the text
+ * (case-insensitive); `page`/`limit` page the result (default 50 per page) —
+ * the full unfiltered list runs to ~59k characters, over the client output
+ * limit. Each row gets an `owned` flag only when the config entry actually
+ * carries ownership data (`isOwned`/`owned`); the public config is not known
+ * to, in which case `ownershipKnown` is false and `owned` is omitted.
  */
-export async function listSources(client: DdbClient, nameFilter?: string): Promise<ToolResult> {
+export async function listSources(
+  client: DdbClient,
+  nameFilter?: string,
+  paging: { page?: number; limit?: number } = {},
+): Promise<ToolResult> {
   const config = await getGameConfig(client);
   let sources = config.sources ?? [];
   if (nameFilter) {
@@ -1178,7 +1283,23 @@ export async function listSources(client: DdbClient, nameFilter?: string): Promi
       (s) => s.name.toLowerCase().includes(q) || s.description?.toLowerCase().includes(q)
     );
   }
-  return { content: [{ type: "text", text: JSON.stringify(sources) }] };
+
+  const limit = Math.min(LIST_SOURCES_MAX_LIMIT, Math.max(1, Math.floor(paging.limit ?? LIST_SOURCES_DEFAULT_LIMIT)));
+  const total = sources.length;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(pages, Math.max(1, Math.floor(paging.page ?? 1)));
+
+  type OwnershipFields = { isOwned?: boolean; owned?: boolean };
+  const ownershipKnown = sources.some((s) => typeof (s as OwnershipFields).isOwned === "boolean" || typeof (s as OwnershipFields).owned === "boolean");
+  const rows = sources.slice((page - 1) * limit, page * limit).map((s) => {
+    const o = s as typeof s & OwnershipFields;
+    const owned = o.isOwned ?? o.owned;
+    return { ...s, ...(typeof owned === "boolean" ? { owned } : {}) };
+  });
+
+  return {
+    content: [{ type: "text", text: JSON.stringify({ total, page, pages, limit, ownershipKnown, sources: rows }) }],
+  };
 }
 
 // --- Feat types ---
@@ -1258,7 +1379,7 @@ export async function searchFeats(
     const editionTag = editionSuffix(feat.isLegacy, params.edition);
     const desc = feat.snippet || feat.description || "";
     const shortDesc = stripHtml(desc).substring(0, 80);
-    lines.push(`- **${feat.name}**${editionTag}${prereq} — ${shortDesc}${shortDesc.length >= 80 ? "..." : ""}`);
+    lines.push(`- **${feat.name}**${editionTag} (id ${feat.id})${prereq} — ${shortDesc}${shortDesc.length >= 80 ? "..." : ""}`);
   }
 
   return {
@@ -1283,23 +1404,17 @@ export async function getFeat(
   const config = await getGameConfigSafe(client);
   const annotated = withLegacyFlag(config, feats ?? []);
 
-  const searchName = params.featName.toLowerCase();
-  let candidates = annotated.filter((f) => f.name.toLowerCase() === searchName);
-  if (candidates.length === 0) {
-    candidates = annotated.filter((f) => f.name.toLowerCase().includes(searchName));
-  }
-
-  if (candidates.length === 0) {
+  const resolved = resolveByName(annotated, params.featName, params.edition);
+  if (!resolved.picked) {
     return {
-      content: [{ type: "text", text: `Feat "${params.featName}" not found.` }],
+      content: [{ type: "text", text: notFoundText("Feat", params.featName, resolved.suggestions, params.campaignId) + configUnavailableNote(config, params.edition) }],
     };
   }
-
-  const feat = pickByEdition(candidates, params.edition);
+  const feat = resolved.picked;
 
   const lines: string[] = [];
   const editionLabel = editionHeaderLabel(feat.isLegacy);
-  lines.push(`# ${feat.name}${editionLabel}`);
+  lines.push(`# ${feat.name}${editionLabel} (id ${feat.id})`);
 
   const prereqText = featPrerequisiteText(feat);
   if (prereqText) lines.push(`*Prerequisite: ${prereqText}*`);
@@ -1311,7 +1426,7 @@ export async function getFeat(
   lines.push(stripHtml(feat.description || feat.snippet || "No description available."));
 
   return {
-    content: [{ type: "text", text: lines.join("\n") + configUnavailableNote(config, params.edition) }],
+    content: [{ type: "text", text: lines.join("\n") + resolved.note + configUnavailableNote(config, params.edition) }],
   };
 }
 
@@ -1607,7 +1722,7 @@ export async function getCondition(
 // is always a definite choice, never "undetermined".
 function formatConditionDetails(condition: { name: string; description: string; effects: string[] }, isLegacy: boolean): ToolResult {
   const lines: string[] = [];
-  lines.push(`# ${condition.name} *(${isLegacy ? "2014" : "2024"})*`);
+  lines.push(`# ${condition.name}${editionHeaderLabel(isLegacy)}`);
   lines.push("");
   lines.push(condition.description);
 
@@ -1683,7 +1798,7 @@ export async function searchClasses(
       ? ` | Spellcasting: ${STAT_NAMES[cls.spellCastingAbilityId] || "Yes"}`
       : "";
     const editionTag = editionSuffix(cls.isLegacy, params.edition);
-    lines.push(`- **${cls.name}**${editionTag} — Hit Die: ${hitDie}${spellcasting}`);
+    lines.push(`- **${cls.name}**${editionTag} (id ${cls.id}) — Hit Die: ${hitDie}${spellcasting}`);
 
     const desc = stripHtml(cls.description || "").substring(0, 100);
     if (desc) lines.push(`  ${desc}${desc.length >= 100 ? "..." : ""}`);
@@ -1713,23 +1828,17 @@ export async function getClass(
   const config = await getGameConfigSafe(client);
   const annotated = withLegacyFlag(config, classes ?? []);
 
-  const searchName = params.className.toLowerCase();
-  let candidates = annotated.filter((c) => c.name.toLowerCase() === searchName);
-  if (candidates.length === 0) {
-    candidates = annotated.filter((c) => c.name.toLowerCase().includes(searchName));
-  }
-
-  if (candidates.length === 0) {
+  const resolved = resolveByName(annotated, params.className, params.edition);
+  if (!resolved.picked) {
     return {
-      content: [{ type: "text", text: `Class "${params.className}" not found.` }],
+      content: [{ type: "text", text: notFoundText("Class", params.className, resolved.suggestions, params.campaignId) + configUnavailableNote(config, params.edition) }],
     };
   }
-
-  const cls = pickByEdition(candidates, params.edition);
+  const cls = resolved.picked;
 
   const lines: string[] = [];
   const editionLabel = editionHeaderLabel(cls.isLegacy);
-  lines.push(`# ${cls.name}${editionLabel}`);
+  lines.push(`# ${cls.name}${editionLabel} (id ${cls.id})`);
 
   const hitDie = cls.hitDice ? `d${cls.hitDice}` : "?";
   lines.push(`**Hit Die:** ${hitDie}`);
@@ -1752,14 +1861,14 @@ export async function getClass(
     lines.push("\n## Class Features\n");
     const byLevel = [...cls.classFeatures].sort((a, b) => (a.requiredLevel ?? 0) - (b.requiredLevel ?? 0));
     for (const feature of byLevel) {
-      lines.push(`### Level ${feature.requiredLevel ?? "?"}: ${feature.name}`);
+      lines.push(dedupeLevelPrefix(`### Level ${feature.requiredLevel ?? "?"}: ${feature.name}`));
       lines.push(stripHtml(feature.description || ""));
       lines.push("");
     }
   }
 
   return {
-    content: [{ type: "text", text: lines.join("\n") + configUnavailableNote(config, params.edition) }],
+    content: [{ type: "text", text: lines.join("\n") + resolved.note + configUnavailableNote(config, params.edition) }],
   };
 }
 
@@ -1971,7 +2080,7 @@ async function findSubclassMatches(
 /**
  * Search for subclasses by name and/or parent class — the character-
  * independent counterpart to searchClasses. Mirrors its conventions
- * (edition collapsing, "(Legacy)"/"[2014]"/"[2024]" tagging).
+ * (edition collapsing, "[2014]"/"[2024]" tagging).
  */
 export async function searchSubclasses(
   client: DdbClient,
@@ -2054,7 +2163,7 @@ export async function searchSubclasses(
   for (const { subclass, baseClass } of matches) {
     const editionTag = editionSuffix(baseClass.isLegacy, params.edition);
     const flavor = subclass.cardDescription || stripHtml(subclass.description || "").substring(0, 100);
-    lines.push(`- **${subclass.name}**${editionTag} — ${baseClass.name}${flavor ? ` — ${flavor}` : ""}`);
+    lines.push(`- **${subclass.name}**${editionTag} (id ${subclass.id}) — ${baseClass.name}${flavor ? ` — ${flavor}` : ""}`);
   }
 
   return { content: [{ type: "text", text: lines.join("\n") + failureNote + configNote }] };
@@ -2124,8 +2233,8 @@ export async function getSubclass(
 
   const lines: string[] = [];
   const editionLabel = editionHeaderLabel(baseClass.isLegacy);
-  lines.push(`# ${subclass.name}${editionLabel}`);
-  lines.push(`*${baseClass.name} subclass*`);
+  lines.push(`# ${subclass.name}${editionLabel} (id ${subclass.id})`);
+  lines.push(`*${baseClass.name} subclass (class id ${baseClass.id})*`);
 
   const flavor = subclass.subclassTagline || subclass.cardDescription;
   if (flavor) lines.push(`\n*${flavor}*`);
@@ -2154,7 +2263,7 @@ export async function getSubclass(
   } else if (ownFeatures.length > 0) {
     lines.push("\n## Features\n");
     for (const feature of ownFeatures) {
-      lines.push(`### Level ${feature.requiredLevel ?? "?"}: ${feature.name}`);
+      lines.push(dedupeLevelPrefix(`### Level ${feature.requiredLevel ?? "?"}: ${feature.name}`));
       lines.push(stripHtml(feature.description || ""));
       lines.push("");
     }
@@ -2189,6 +2298,11 @@ interface DdbRace {
 
 /** Races/species are keyed by fullName/baseName rather than `name`; normalize so
  * pickByEdition/collapseByEdition (which key off `name`) work here too. */
+/** Ids set_species needs. */
+function raceIds(race: { entityRaceId?: number; entityRaceTypeId?: number }): string {
+  return `entityRaceId ${race.entityRaceId ?? "?"}, entityRaceTypeId ${race.entityRaceTypeId ?? "?"}`;
+}
+
 function withRaceName<T extends { fullName: string; baseName: string }>(
   race: T,
 ): T & { name: string } {
@@ -2231,7 +2345,7 @@ export async function searchRaces(
   for (const race of matched) {
     const desc = stripHtml(race.description || "").substring(0, 100);
     const legacy = editionSuffix(race.isLegacy, params.edition);
-    lines.push(`- **${race.name}**${legacy} — ${desc}${desc.length >= 100 ? "..." : ""}`);
+    lines.push(`- **${race.name}**${legacy} (${raceIds(race)}) — ${desc}${desc.length >= 100 ? "..." : ""}`);
   }
 
   return {
@@ -2256,23 +2370,17 @@ export async function getRace(
 
   const named = (races ?? []).filter((r) => r.fullName || r.baseName).map(withRaceName);
 
-  const searchName = params.raceName.toLowerCase();
-  let candidates = named.filter((r) => r.name.toLowerCase() === searchName);
-  if (candidates.length === 0) {
-    candidates = named.filter((r) => r.name.toLowerCase().includes(searchName));
-  }
-
-  if (candidates.length === 0) {
+  const resolved = resolveByName(named, params.raceName, params.edition);
+  if (!resolved.picked) {
     return {
-      content: [{ type: "text", text: `Race "${params.raceName}" not found.` }],
+      content: [{ type: "text", text: notFoundText("Race", params.raceName, resolved.suggestions, params.campaignId) }],
     };
   }
-
-  const race = pickByEdition(candidates, params.edition);
+  const race = resolved.picked;
 
   const lines: string[] = [];
   const editionLabel = editionHeaderLabel(race.isLegacy);
-  lines.push(`# ${race.name}${editionLabel}`);
+  lines.push(`# ${race.name}${editionLabel} (${raceIds(race)})`);
   if (race.size) lines.push(`*${race.size}*`);
 
   lines.push("");
@@ -2289,7 +2397,7 @@ export async function getRace(
   }
 
   return {
-    content: [{ type: "text", text: lines.join("\n") }],
+    content: [{ type: "text", text: lines.join("\n") + resolved.note }],
   };
 }
 
@@ -2350,7 +2458,7 @@ export async function searchBackgrounds(
   for (const bg of matched) {
     const desc = stripHtml(bg.description || "").substring(0, 100);
     const editionTag = editionSuffix(bg.isLegacy, params.edition);
-    lines.push(`- **${bg.name}**${editionTag} — ${desc}${desc.length >= 100 ? "..." : ""}`);
+    lines.push(`- **${bg.name}**${editionTag} (id ${bg.id}) — ${desc}${desc.length >= 100 ? "..." : ""}`);
   }
 
   return {
@@ -2377,23 +2485,17 @@ export async function getBackground(
   const config = await getGameConfigSafe(client);
   const annotated = withLegacyFlag(config, backgrounds ?? []);
 
-  const searchName = params.backgroundName.toLowerCase();
-  let candidates = annotated.filter((b) => b.name.toLowerCase() === searchName);
-  if (candidates.length === 0) {
-    candidates = annotated.filter((b) => b.name.toLowerCase().includes(searchName));
-  }
-
-  if (candidates.length === 0) {
+  const resolved = resolveByName(annotated, params.backgroundName, params.edition);
+  if (!resolved.picked) {
     return {
-      content: [{ type: "text", text: `Background "${params.backgroundName}" not found.` }],
+      content: [{ type: "text", text: notFoundText("Background", params.backgroundName, resolved.suggestions, params.campaignId) + configUnavailableNote(config, params.edition) }],
     };
   }
-
-  const bg = pickByEdition(candidates, params.edition);
+  const bg = resolved.picked;
 
   const lines: string[] = [];
   const editionLabel = editionHeaderLabel(bg.isLegacy);
-  lines.push(`# ${bg.name}${editionLabel}`);
+  lines.push(`# ${bg.name}${editionLabel} (id ${bg.id})`);
 
   if (bg.primaryAbilities && bg.primaryAbilities.length > 0) {
     const abilities = bg.primaryAbilities.map((id) => STAT_NAMES[id] ?? id).join(", ");
@@ -2411,7 +2513,7 @@ export async function getBackground(
   lines.push(stripHtml(bg.description || "No description available."));
 
   return {
-    content: [{ type: "text", text: lines.join("\n") + configUnavailableNote(config, params.edition) }],
+    content: [{ type: "text", text: lines.join("\n") + resolved.note + configUnavailableNote(config, params.edition) }],
   };
 }
 
@@ -2643,7 +2745,9 @@ export async function searchClassFeatures(
   for (const feature of matched) {
     const level = feature.requiredLevel || "?";
     const editionTag = editionSuffix(feature.isLegacy, params.edition);
-    lines.push(`- **${feature.name}**${editionTag} — ${feature.className} level ${level}`);
+    // 2024 data names some features "8: Ability Score Improvement"; the level is already shown.
+    const name = feature.name.replace(/^(\d+):\s*/, (m, n) => (Number(n) === feature.requiredLevel ? "" : m));
+    lines.push(`- **${name}**${editionTag} — ${feature.className} level ${level}`);
 
     const desc = stripHtml(feature.description || "").substring(0, 100);
     if (desc) lines.push(`  ${desc}${desc.length >= 100 ? "..." : ""}`);

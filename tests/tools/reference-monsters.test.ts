@@ -300,10 +300,10 @@ describe("searchMonsters edition", () => {
   });
 
   // D3: searchMonsters used to hand-roll its own edition ternary that, unlike
-  // every other search tool, omitted the no-edition "*(Legacy)*" tag —  two
+  // every other search tool, omitted the no-edition legacy tag —  two
   // same-name monsters rendered indistinguishably. Now routed through the
   // shared editionSuffix, which does tag the legacy row.
-  it("tags the legacy row '*(Legacy)*' so two same-name monsters are distinguishable with no edition passed", async () => {
+  it("tags the legacy row '[2014]' so two same-name monsters are distinguishable with no edition passed", async () => {
     const data = [
       monsterVariant({ id: 1, name: "Goblin", isLegacy: true }),
       monsterVariant({ id: 2, name: "Goblin", isLegacy: false }),
@@ -314,8 +314,8 @@ describe("searchMonsters edition", () => {
     const result = await searchMonsters(mc, { name: "goblin" });
     const text = result.content[0].text;
     expect(text.match(/\*\*Goblin\*\*/g)).toHaveLength(2);
-    expect(text).toMatch(/\*\*Goblin\*\* \*\(Legacy\)\*/);
-    expect(text.match(/\*\(Legacy\)\*/g)).toHaveLength(1); // only the legacy row, not the current one
+    expect(text).toMatch(/\*\*Goblin\*\* \[2014\]/);
+    expect(text.match(/\[2014\]/g)).toHaveLength(1); // only the legacy row, not the current one
   });
 });
 

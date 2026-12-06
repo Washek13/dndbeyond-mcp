@@ -239,7 +239,8 @@ describe("listSources", () => {
     const client = fakeClientWithSources([]);
     const res = await listSources(client);
     const parsed = JSON.parse(res.content[0].text as string);
-    expect(parsed).toEqual([{ id: 999, name: "Test Book" }]);
+    expect(parsed.sources).toEqual([{ id: 999, name: "Test Book" }]);
+    expect(parsed.total).toBe(1);
   });
 });
 

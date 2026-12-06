@@ -25,7 +25,7 @@ describe("reference tools degrade gracefully when game config is unavailable", (
     const classes = [{ id: 10, name: "Fighter", description: "", hitDice: 10, isHomebrew: false, spellCastingAbilityId: null, sources: [{ sourceId: 1 }] }];
     const result = await searchClasses(mockClientWithFailingConfig(classes), {});
     expect(result.content[0].text).toContain("Fighter");
-    expect(result.content[0].text).not.toContain("*(Legacy)*");
+    expect(result.content[0].text).not.toContain("[2014]");
   });
 
   // B2 tri-state regression: this is the case the original heuristic got most
@@ -55,13 +55,13 @@ describe("reference tools degrade gracefully when game config is unavailable", (
     const backgrounds = [{ id: 10, name: "Noble", description: "", isHomebrew: false, sources: [{ sourceId: 1 }] }];
     const result = await searchBackgrounds(mockClientWithFailingConfig(backgrounds), {});
     expect(result.content[0].text).toContain("Noble");
-    expect(result.content[0].text).not.toContain("*(Legacy)*");
+    expect(result.content[0].text).not.toContain("[2014]");
   });
 
   it("searchFeats still returns results (untagged) when config fetch fails", async () => {
     const feats = [{ id: 1, name: "Alert", description: "", snippet: "", isHomebrew: false, sources: [{ sourceId: 1 }] }];
     const result = await searchFeats(mockClientWithFailingConfig(feats), {});
     expect(result.content[0].text).toContain("Alert");
-    expect(result.content[0].text).not.toContain("*(Legacy)*");
+    expect(result.content[0].text).not.toContain("[2014]");
   });
 });

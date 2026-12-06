@@ -21,7 +21,7 @@ const WRITE_TOOLS = new Set([
   "set_background", "set_background_choice", "set_class_feature_choice", "set_race_trait_choice",
   "set_feat_choice", "resolve_choices", "set_species", "set_ability_score", "update_character_name",
   "set_class_level", "set_ability_score_type", "set_starting_equipment_type", "add_inventory_items",
-  "set_gold", "update_description",
+  "set_gold", "update_description", "set_subclass",
 ]);
 
 /** tool name -> name of the handler function it calls, read from src/server.ts. */

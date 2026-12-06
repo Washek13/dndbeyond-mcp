@@ -19,7 +19,9 @@ function formatAbilityScores(char: DdbCharacter): string {
 }
 
 function formatClasses(char: DdbCharacter): string {
-  const classes = char.classes
+  // Sort a copy: the character object is cached and shared, so mutating it would
+  // reorder classes for every later reader.
+  const classes = [...char.classes]
     .sort((a, b) => (b.isStartingClass ? 1 : 0) - (a.isStartingClass ? 1 : 0))
     .map((cls) => {
       const subclass = cls.subclassDefinition?.name ? ` (${cls.subclassDefinition.name})` : "";

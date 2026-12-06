@@ -22,7 +22,24 @@ tests only: no live character had a castable levelled spell with a free slot. Kn
 patron spells come in through `subclassSpells` without their class, so a multiclass Warlock spends a regular
 slot on them first (it still falls back to the pact slot).
 Findings 10, 11 and 13 are fixed too; after the fix `get_character` matches the DDB web sheet of Květomil
-(WIS 20, speed 35) and of 174381690 (speed 25, saves DEX/INT only, every skill bonus). The other findings are open.
+(WIS 20, speed 35) and of 174381690 (speed 25, saves DEX/INT only, every skill bonus).
+
+**Second round (same date):** every remaining finding below is fixed. Done by Sonnet/Haiku subagents split by file,
+reviewed and live-checked by the orchestrator against the rebuilt `dist/` (handlers called through `DdbClient`
+from a script, since the running MCP server still had the old build loaded). Live writes went only to a new
+test character `MCP-TEST-Fixes` (174382379, quick-build Elf Wizard, raised to level 3), deleted afterwards
+(re-read: 404); the subclass probe used a second throwaway character (174382349), also deleted.
+174381690 (`MCP-TEST-Builder`) no longer exists (404) at the start of this round.
+Checked live: #7, #8 (ids in search/get output, `Builder ids` in `get_character`, `set_subclass` → Evoker),
+#9, #12 (DC 13 / +5 with no spells picked), #14, monster filters (type+CR over all 6127 monsters, ~18 s),
+`list_sources` paging (10 kB first page), did-you-mean, not-found wording, entity/placeholder cleanup,
+"8: Ability Score Improvement" prefix, friendly 403/404, currency overspend, stacking via the newly found
+`PUT inventory/item/quantity`, `use_ability` partial name, new `get_character` sections.
+Unit tests only: ability-score cap of 20 and spell-level filter in `resolve_choices` (no live choice of that kind
+came up), the 400/5xx messages, `formatClasses` no longer mutating. Not fixable from the API: "missing" vs
+"unowned" cannot be told apart (the compendium returns nothing for unowned content, and the config sources
+carry no ownership field), so messages say "may be unavailable to this account" and suggest `campaignId`;
+`list_sources` therefore has no owned flag (`ownershipKnown: false`).
 
 ## Findings, most severe first
 
@@ -35,20 +52,22 @@ Findings 10, 11 and 13 are fixed too; after the fix `get_character` matches the 
 | 4 | `set_ability_score` | **Fixed** (description, default type 1). `type` was documented as 1=standard array / 2=rolled / 3=point buy; it actually selects the target field: 1 = base `stats`, 2 = `bonusStats`, 3 = `overrideStats`. Using 3 as documented writes overrides that hide racial bonuses. | ✔ raw JSON after writes: `stats [8,…,12]`, `override [8,14,15,15,10,8]` |
 | 5 | `update_hp` | **Fixed.** Damage ignored temp HP (8 dmg with 5 temp: HP −8, temp stays 5). | ✔ `removedHitPoints - hpChange`, temp untouched. `src/tools/character.ts:1057` |
 | 6 | `cast_spell` | **Fixed** (Warlock spells prefer pact, others regular, each falls back). Always spent a pact slot when the spell level fits, even for Paladin spells; with pact slots used up it refuses instead of using free regular slots. | ✔ `src/tools/character.ts:1590` |
-| 7 | `resolve_choices` | Picks the first option for everything: junk feats/boons (Character Threads, Runestones, Renown…), a level-4 Polymorph at level 7, ability scores up to 26, silently switches ability-score method. Unresolved remainder not itemised. | agents S1 + S2 |
-| 8 | character builder tools | Ids needed by `set_species`, `set_background`, `add_class`, `set_class_level`, `set_class_feature_choice`, `set_*_choice` are not exposed by any read tool (no race/background/class ids in search output, no `classMappingId` / choice keys in `get_character`). Subclass cannot be chosen. | agent S1 (ids found by brute force) |
-| 9 | `set_species` | Accepts a nonexistent race id, reports success, then `get_character` fails with `Cannot read properties of null (reading 'level')` until a valid species is set. | agent S1 |
+| 7 | `resolve_choices` | **Fixed.** Leaves judgment calls (feats, spells, ASI, subclass) unresolved, never above 20, never changes the ability-score method, labels each choice by its parent, folds campaign-only feats into one "safe to ignore" line. In practice it now mostly *lists* decisions for the caller: on the live test character it resolved 0 of 3–4 real choices (ASI method, Scholar expertise, Evocation Savant spell). Picked the first option for everything: junk feats/boons (Character Threads, Runestones, Renown…), a level-4 Polymorph at level 7, ability scores up to 26, silently switches ability-score method. Unresolved remainder not itemised. | agents S1 + S2 |
+| 8 | character builder tools | **Fixed** (ids in `search_*`/`get_*`, `Builder ids` section in `get_character`, new `set_subclass` via the class-feature-choice endpoint, type 7). Ids needed by `set_species`, `set_background`, `add_class`, `set_class_level`, `set_class_feature_choice`, `set_*_choice` are not exposed by any read tool (no race/background/class ids in search output, no `classMappingId` / choice keys in `get_character`). Subclass cannot be chosen. | agent S1 (ids found by brute force) |
+| 9 | `set_species` | **Fixed** (validated against the race list; null race shows "Species: not set"). Accepted a nonexistent race id, reports success, then `get_character` fails with `Cannot read properties of null (reading 'level')` until a valid species is set. | agent S1 |
 
 ### Wrong values
 | # | Where | Problem | Evidence |
 |---|---|---|---|
 | 10 | `get_character` speed | **Fixed.** Wood Elf showed 30 ft, the web sheet 35; Hill Dwarf shows 30, the web sheet 25. The race base speed (`race.weightSpeeds.normal.walk`, 25 for the dwarf) and `set` modifiers (`innate-speed-walking 35`) are ignored; 30 is hard-coded. | ✔ web sheet + raw JSON; `src/tools/character.ts:424` |
 | 11 | ability scores | **Fixed** (cap 20, raised by `<ability>-score-maximum` modifiers; that subType is assumed, not seen live). No cap at 20: Květomil shows WIS 21 (18 + 1 + 2), the web sheet 20. | ✔ web sheet + raw JSON |
-| 12 | `get_character` spellcasting | Caster with no spells chosen shows no save DC / attack at all. | ✔ `formatSpellcasting` returns empty when no spells. `src/tools/character.ts:317` |
+| 12 | `get_character` spellcasting | **Fixed.** Caster with no spells chosen shows no save DC / attack at all. | ✔ `formatSpellcasting` returns empty when no spells. `src/tools/character.ts:317` |
 | 13 | multiclass saves | **Fixed** (also skills and armor/weapon proficiencies). Save proficiencies of every class were shown (Rogue/Wizard/Cleric/Warlock: DEX, INT, WIS, CHA); the web sheet shows only the starting class's (DEX, INT). All class save modifiers carry `availableToMulticlass: false`; DDB applies those only for the starting class's features. | ✔ web sheet + raw modifiers |
-| 14 | `edition` | Ignored by `get_race`, `get_background`, `get_feat`, `get_monster`: asking for 2014 silently returns 2024. | agents H1, H2 |
+| 14 | `edition` | **Fixed:** the code did pick by edition; the account simply has no 2014 Alert/Elf, no 2024 Goblin. Now a note says the requested edition is not available and lists similar names in it. Was: ignored by `get_race`, `get_background`, `get_feat`, `get_monster`: asking for 2014 silently returns 2024. | agents H1, H2 |
 
 ### Usability / output quality
+Fixed in the second round (edition labels: `[2014]`/`[2024]` everywhere, `*(2014)*`/`*(2024)*` in headers), except two
+things the API does not expose: missing vs. unowned content, and the owned flag of `list_sources` (see above).
 - `search_monsters` with filters only (type + CR) returns nothing: filters apply to the first 200 monsters alphabetically (`src/tools/reference.ts:690`).
 - `list_sources` unfiltered is ~59 kB (over the client output limit), no paging, no owned/not-owned flag.
 - HTML entities (`&mdash;`, `&ndash;`…) and template placeholders (`{{proficiency#signed}}`) leak into output; duplicated headings ("Level 8: 8: …").

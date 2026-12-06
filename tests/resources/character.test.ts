@@ -149,6 +149,34 @@ describe("Character Resources", () => {
     expect(text).toContain("Fighter");
   });
 
+  it("should list the starting class first without reordering the cached character's classes", async () => {
+    const wizard = {
+      id: 2,
+      definition: { name: "Wizard" },
+      subclassDefinition: null,
+      level: 2,
+      isStartingClass: false,
+      classFeatures: [],
+    };
+    const fighter = mockCharacter.classes[0];
+    const multiclass = { ...mockCharacter, classes: [wizard, fighter] } as unknown as DdbCharacter;
+    const originalOrder = multiclass.classes.map((cls) => cls.definition.name);
+
+    const mockClient = createMockClient();
+    vi.mocked(mockClient.get).mockResolvedValue(multiclass);
+
+    const { mockServer, handlers } = createMockServer();
+    registerCharacterResources(mockServer as any, mockClient);
+
+    const uri = { toString: () => "dndbeyond://character/12345" };
+    const result = await handlers["D&D Beyond Character Sheet"](uri);
+
+    expect(result.contents[0].text).toContain("Class: Fighter (Battle Master) 5 / Wizard 2");
+    // The object returned by the client is shared with the cache; it must keep its order.
+    expect(multiclass.classes.map((cls) => cls.definition.name)).toEqual(originalOrder);
+    expect(multiclass.classes[0]).toBe(wizard);
+  });
+
   it("should handle HttpError in character sheet", async () => {
     const mockClient = createMockClient();
     vi.mocked(mockClient.get).mockRejectedValue(new HttpError("Not found", 404));

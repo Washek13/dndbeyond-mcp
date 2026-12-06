@@ -1,4 +1,5 @@
 import type { DdbClient } from "../api/client.js";
+import { cleanText } from "../utils/text-clean.js";
 import { ENDPOINTS } from "../api/endpoints.js";
 import { HttpError } from "../resilience/index.js";
 import type {
@@ -80,6 +81,60 @@ function formatSpells(char: DdbCharacter): string {
   return `\nPrepared Spells:\n${lines.join("\n")}`;
 }
 
+function formatRaceLine(char: DdbCharacter): string {
+  return char.race?.fullName ? `Race: ${char.race.fullName}` : "Species: not set";
+}
+
+/** Compact status block for the sheet: inspiration, conditions, death saves, currency. */
+function formatStatus(char: DdbCharacter): string {
+  const lines: string[] = [];
+  lines.push(`Inspiration: ${char.inspiration ? "yes" : "no"}`);
+
+  const conditions = (char.conditions ?? []).map((c) => {
+    const name = CONDITION_NAMES[c.id] ?? `Condition ${c.id}`;
+    return c.id === EXHAUSTION_CONDITION_ID && c.level ? `${name} ${c.level}` : name;
+  });
+  lines.push(`Conditions: ${conditions.length > 0 ? conditions.join(", ") : "none"}`);
+
+  const ds = char.deathSaves;
+  const successes = ds?.successCount ?? 0;
+  const failures = ds?.failCount ?? 0;
+  const stable = ds?.isStabilized ? ", stabilized" : "";
+  lines.push(`Death Saves: ${successes} success / ${failures} failure${stable}`);
+
+  const cur = char.currencies;
+  const coins = (["pp", "gp", "ep", "sp", "cp"] as const)
+    .filter((k) => (cur?.[k] ?? 0) !== 0)
+    .map((k) => `${cur![k]} ${k.toUpperCase()}`);
+  lines.push(`Currency: ${coins.length > 0 ? coins.join(", ") : "none"}`);
+
+  return `\n--- Status ---\n${lines.join("\n")}`;
+}
+
+/** All inventory items (equipped or not), compact: "name xqty [equipped]". */
+function formatFullInventory(char: DdbCharacter): string {
+  const items = char.inventory ?? [];
+  if (items.length === 0) return StringUtils.EMPTY;
+  const lines = items.map((item) => {
+    const qty = item.quantity > 1 ? ` x${item.quantity}` : StringUtils.EMPTY;
+    const eq = item.equipped ? " [equipped]" : StringUtils.EMPTY;
+    return `  - ${item.definition.name}${qty}${eq}`;
+  });
+  return `\n--- Inventory ---\n${lines.join("\n")}`;
+}
+
+function formatAppearance(char: DdbCharacter): string {
+  const fields: Array<[string, unknown]> = [
+    ["Gender", char.gender], ["Age", char.age], ["Hair", char.hair], ["Eyes", char.eyes],
+    ["Skin", char.skin], ["Height", char.height], ["Weight", char.weight],
+  ];
+  const parts = fields
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")
+    .map(([k, v]) => `${k}: ${v}`);
+  if (parts.length === 0) return StringUtils.EMPTY;
+  return `\n--- Appearance ---\n${parts.join(" | ")}`;
+}
+
 function formatInventory(char: DdbCharacter): string {
   const equipped = char.inventory.filter((item) => item.equipped);
   if (equipped.length === 0) return StringUtils.EMPTY;
@@ -98,17 +153,7 @@ function formatInventory(char: DdbCharacter): string {
 
 function stripHtml(s: string | null | undefined): string {
   if (!s) return StringUtils.EMPTY;
-  return s
-    .replace(/<[^>]*>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&ndash;/g, "\u2013")
-    .replace(/&mdash;/g, "\u2014")
-    .replace(/&#\d+;/g, (m) => String.fromCharCode(parseInt(m.slice(2, -1))))
+  return cleanText(s.replace(/<[^>]*>/g, ""))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -315,37 +360,42 @@ function formatProficiencies(char: DdbCharacter): string {
 function formatSpellcasting(char: DdbCharacter): string {
   const allSpells = collectSpells(char);
 
-  if (allSpells.length === 0) return StringUtils.EMPTY;
-
   const SPELLCASTING_ABILITY: Record<string, number> = {
     "Wizard": 4, "Artificer": 4,  // INT
     "Sorcerer": 6, "Warlock": 6, "Bard": 6, "Paladin": 6,  // CHA
     "Cleric": 5, "Druid": 5, "Ranger": 5,  // WIS
   };
+  const SUBCLASS_CASTER_ABILITY: Record<string, number> = {
+    "Eldritch Knight": 4, "Arcane Trickster": 4,
+  };
 
   const profBonus = calculateProficiencyBonus(computeLevel(char));
-  const spellcastingClasses = char.classes.filter(cls => SPELLCASTING_ABILITY[cls.definition.name]);
-
-  if (spellcastingClasses.length === 0) {
-    // Fallback to WIS if no known spellcasting class
-    const wisMod = getAbilityModNumeric(char, 5);
-    const spellSaveDC = 8 + profBonus + wisMod;
-    const spellAttack = profBonus + wisMod;
-    const attackSign = spellAttack >= 0 ? "+" : "";
-    return `Spell Save DC: ${spellSaveDC} | Spell Attack: ${attackSign}${spellAttack}`;
+  const casters: Array<{ name: string; abilityId: number }> = [];
+  for (const cls of char.classes ?? []) {
+    const name = cls.definition?.name;
+    const abilityId =
+      SPELLCASTING_ABILITY[name]
+      ?? (cls.subclassDefinition?.name ? SUBCLASS_CASTER_ABILITY[cls.subclassDefinition.name] : undefined);
+    if (abilityId) casters.push({ name, abilityId });
   }
 
-  const dcStrings = spellcastingClasses.map(cls => {
-    const abilityId = SPELLCASTING_ABILITY[cls.definition.name] ?? 5;
+  if (casters.length === 0) {
+    if (allSpells.length === 0) return StringUtils.EMPTY;
+    // Spells but no recognised spellcasting class (e.g. racial/feat spells): fall back to WIS
+    casters.push({ name: "", abilityId: 5 });
+  }
+
+  const dcStrings = casters.map(({ name, abilityId }) => {
     const abilityMod = getAbilityModNumeric(char, abilityId);
     const spellSaveDC = 8 + profBonus + abilityMod;
     const spellAttack = profBonus + abilityMod;
     const attackSign = spellAttack >= 0 ? "+" : "";
+    const abilityName = ABILITY_NAMES[abilityId - 1] ?? "";
 
-    if (spellcastingClasses.length > 1) {
-      return `${cls.definition.name}: DC ${spellSaveDC} (${attackSign}${spellAttack} attack)`;
+    if (casters.length > 1) {
+      return `${name}: DC ${spellSaveDC} (${attackSign}${spellAttack} attack)`;
     }
-    return `Spell Save DC: ${spellSaveDC} | Spell Attack: ${attackSign}${spellAttack}`;
+    return `Spellcasting Ability: ${abilityName} | Spell Save DC: ${spellSaveDC} | Spell Attack: ${attackSign}${spellAttack}`;
   });
 
   return dcStrings.join(" | ");
@@ -504,10 +554,151 @@ function formatNotes(char: DdbCharacter): string {
   return `\n--- Notes ---\n${lines.join("\n")}`;
 }
 
+/** Parents (feats/boons from campaign quick-builds) whose choices are optional and huge: threads, renown, boons. */
+const CAMPAIGN_ONLY_PARENT_PATTERN = /hero'?s journey|dark bargain|\bthreads?\b|runestones?|renown|\bboons?\b|supernatural gift|dark gift/i;
+
+/** Name of the feat / class feature / racial trait / background a choice belongs to, via componentId. */
+function choiceParentName(char: DdbCharacter, category: string, componentId: number): string | undefined {
+  const c: any = char;
+  let name: string | undefined;
+  switch (category) {
+    case "feat":
+      name = (c.feats ?? []).find((f: any) => (f.definition?.id ?? f.id) === componentId)?.definition?.name;
+      break;
+    case "class":
+      for (const cls of c.classes ?? []) {
+        const all = [...(cls.classFeatures ?? []), ...(cls.subclassDefinition?.classFeatures ?? [])];
+        const hit = all.find((f: any) => (f.definition?.id ?? f.id) === componentId);
+        if (hit) { name = hit.definition?.name ?? hit.name; break; }
+      }
+      break;
+    case "race":
+      name = (c.race?.racialTraits ?? []).find((t: any) => (t.definition?.id ?? t.id) === componentId)?.definition?.name;
+      break;
+    case "background":
+      name = c.background?.definition?.name;
+      break;
+  }
+  return name ?? c.choices?.definitionKeyNameMap?.[`${category}:${componentId}`];
+}
+
+/** Human label for a choice: "<parent> › <own label>", e.g. "Elf › Ability Score Increases". */
+function describeChoiceLabel(char: DdbCharacter, category: string, choice: any): string {
+  const parent = choiceParentName(char, category, choice.componentId);
+  const own = typeof choice.label === "string" && choice.label.trim() ? choice.label.trim() : undefined;
+  if (parent && own && own !== parent) return `${parent} \u203a ${own}`;
+  return parent ?? own ?? "unlabelled";
+}
+
+/** True for optional campaign-only feat choices (Character Threads, Faction Renown, boons, ...). */
+function isCampaignOnlyChoice(char: DdbCharacter, category: string, choice: any): boolean {
+  if (category !== "feat") return false;
+  const parent = choiceParentName(char, category, choice.componentId);
+  return parent !== undefined && CAMPAIGN_ONLY_PARENT_PATTERN.test(parent);
+}
+
+function optionalCampaignLine(names: Iterable<string>): string {
+  return `Optional campaign choices (safe to ignore): ${[...new Set(names)].join(", ")}`;
+}
+
+/**
+ * Compact "Builder ids" section: every id the builder write tools (set_species, set_background,
+ * set_class_level, set_*_choice, set_subclass) need, so no brute-forcing is required.
+ */
+function formatBuilderIds(char: DdbCharacter): string {
+  const lines: string[] = [];
+  const race: any = char.race;
+  if (race) {
+    const raceId = race.entityRaceId ?? race.raceId;
+    const typeId = race.entityRaceTypeId ?? race.entityTypeId;
+    if (raceId != null) lines.push(`Race: entityRaceId ${raceId}, entityRaceTypeId ${typeId ?? "?"} (set_species)`);
+  }
+  const bgId = (char.background?.definition as any)?.id ?? (char.background as any)?.definitionId;
+  if (bgId != null) lines.push(`Background: backgroundId ${bgId} (set_background)`);
+
+  for (const cls of char.classes ?? []) {
+    const sub = cls.subclassDefinition?.name
+      ? `, subclass ${cls.subclassDefinition.name}${cls.subclassDefinition.id != null ? ` (id ${cls.subclassDefinition.id})` : ""}`
+      : "";
+    lines.push(
+      `Class: ${cls.definition.name} level ${cls.level}: classId ${cls.definition.id}, classMappingId ${cls.id} (set_class_level / set_class_feature_choice)${sub}`
+    );
+  }
+
+  const choices: any = (char as any).choices ?? {};
+  const defMap = new Map<string, ChoiceOption[]>();
+  for (const cd of choices.choiceDefinitions ?? []) {
+    if (cd.options?.length) defMap.set(cd.id, cd.options);
+  }
+  const tools: Record<string, string> = {
+    race: "set_race_trait_choice",
+    class: "set_class_feature_choice",
+    background: "set_background_choice",
+    feat: "set_feat_choice",
+  };
+  const choiceLines: string[] = [];
+  const campaignNames: string[] = [];
+  for (const category of ["race", "class", "background", "feat"]) {
+    const group = choices[category];
+    if (!Array.isArray(group)) continue;
+    for (const c of group) {
+      if (c.optionValue) continue;
+      if (isCampaignOnlyChoice(char, category, c)) {
+        campaignNames.push(choiceParentName(char, category, c.componentId)!);
+        continue;
+      }
+      const inline: ChoiceOption[] = (c.options ?? []).filter((o: any) => o && o.id != null);
+      const byId = new Map<number, ChoiceOption>([...(defMap.get(`${c.componentTypeId}-${c.type}`) ?? []), ...inline].map((o) => [o.id, o]));
+      const options: ChoiceOption[] = c.optionIds?.length > 0
+        ? c.optionIds.map((id: number) => byId.get(id) ?? { id, label: `option ${id}` })
+        : [...byId.values()];
+      let target: string;
+      switch (category) {
+        case "race":
+          target = `racialTraitId ${c.componentId}`;
+          break;
+        case "feat":
+          target = `featId ${c.componentId}`;
+          break;
+        case "class": {
+          const owner = findClassOwningFeature(char, c.componentId);
+          target = `classFeatureId ${c.componentId}, classId ${owner?.definition.id ?? "?"}, classMappingId ${owner?.id ?? "?"}`;
+          if (c.parentChoiceId != null) target += `, parentChoiceId ${c.parentChoiceId}`;
+          break;
+        }
+        default:
+          target = "";
+      }
+      const isSubclass = category === "class" && c.type === 7;
+      const opts = isSubclass
+        ? "subclass: pick with set_subclass (ids from search_subclasses)"
+        : options.length > 0
+          ? `options: ${describeOptions(options, 30)}`
+          : "options: none listed";
+      choiceLines.push(
+        `  - ${tools[category]}: ${target ? target + ", " : ""}type ${c.type}, choiceKey "${c.id}" (${describeChoiceLabel(char, category, c)}); ${opts}`
+      );
+    }
+  }
+  if (choiceLines.length > 0) lines.push(`Pending choices (choiceValue = option id):`, ...choiceLines);
+  if (campaignNames.length > 0) lines.push(optionalCampaignLine(campaignNames));
+
+  if (lines.length === 0) return "";
+  return [StringUtils.EMPTY, `--- Builder ids ---`, ...lines].join("\n");
+}
+
+/** The character class whose feature list contains the given class feature id (first class otherwise). */
+function findClassOwningFeature(char: DdbCharacter, featureId: number): DdbCharacter["classes"][number] | undefined {
+  const owner = (char.classes ?? []).find((cls) =>
+    (cls.classFeatures ?? []).some((f: any) => (f.definition?.id ?? f.id) === featureId)
+  );
+  return owner ?? char.classes?.[0];
+}
+
 function formatCharacterSheet(char: DdbCharacter): string {
   const sections = [
     `=== ${char.name} ===`,
-    `Race: ${char.race?.fullName ?? "No race"}`,
+    formatRaceLine(char),
     `Class: ${formatClasses(char)}`,
     `Level: ${computeLevel(char)} (Proficiency Bonus: +${calculateProficiencyBonus(computeLevel(char))})`,
     `Background: ${char.background?.definition?.name ?? "None"}`,
@@ -559,8 +750,17 @@ function formatCharacterSheet(char: DdbCharacter): string {
     formatRacialTraitNames(char)
   );
 
-  const inventory = formatInventory(char);
+  const builderIds = formatBuilderIds(char);
+  if (builderIds) sections.push(builderIds);
+
+  const status = formatStatus(char);
+  if (status) sections.push(status);
+
+  const inventory = formatFullInventory(char);
   if (inventory) sections.push(inventory);
+
+  const appearance = formatAppearance(char);
+  if (appearance) sections.push(appearance);
 
   // Add traits display
   const traits = formatTraits(char);
@@ -867,7 +1067,7 @@ function formatCharacterFull(char: DdbCharacter): string {
 function formatCharacter(char: DdbCharacter): string {
   const sections = [
     `Name: ${char.name}`,
-    `Race: ${char.race?.fullName ?? "No race"}`,
+    formatRaceLine(char),
     `Class: ${formatClasses(char)}`,
     `Level: ${computeLevel(char)}`,
     `HP: ${formatHp(char)}`,
@@ -1372,7 +1572,15 @@ export async function updateCurrency(
     // Delta mode: fetch current currency and add/subtract
     const character = await getFreshCharacter(client, params.characterId);
     const current = character.currencies?.[params.currency] ?? 0;
-    finalAmount = Math.max(0, current + params.delta);
+    if (current + params.delta < 0) {
+      return {
+        content: [{
+          type: "text",
+          text: `Cannot spend ${Math.abs(params.delta)} ${params.currency.toUpperCase()}: character only has ${current} ${params.currency.toUpperCase()}. Nothing changed.`,
+        }],
+      };
+    }
+    finalAmount = current + params.delta;
 
     if (params.delta > 0) {
       description = `Added ${params.delta} ${params.currency.toUpperCase()} (${current} → ${finalAmount})`;
@@ -1380,6 +1588,9 @@ export async function updateCurrency(
       description = `Spent ${Math.abs(params.delta)} ${params.currency.toUpperCase()} (${current} → ${finalAmount})`;
     }
   } else {
+    if (params.amount! < 0) {
+      return { content: [{ type: "text", text: "Amount cannot be negative." }] };
+    }
     finalAmount = params.amount!;
     description = `Set ${params.currency.toUpperCase()} to ${finalAmount}`;
   }
@@ -1703,24 +1914,36 @@ export async function useAbility(
     if (Array.isArray(list)) allActions.push(...list);
   }
 
-  // Try exact match first (case-insensitive)
-  let foundAction: DdbAction | null = allActions.find(
-    (a) => a.name?.toLowerCase() === params.abilityName.toLowerCase()
-  ) ?? null;
+  // Exact (case-insensitive) match, then partial (substring) match, then fuzzy match
+  const query = params.abilityName.trim().toLowerCase();
+  const named = allActions.filter((a) => a.name);
+  let foundAction: DdbAction | null = named.find((a) => a.name.toLowerCase() === query) ?? null;
 
-  // Fall back to fuzzy matching
   if (!foundAction) {
-    const actionNames = allActions.filter(a => a.name).map(a => a.name);
-    const matches = fuzzyMatch(params.abilityName, actionNames, 3);
-
-    if (matches.length === 1) {
-      // Single close match — use it
-      foundAction = allActions.find(a => a.name === matches[0]) ?? null;
-    } else if (matches.length > 1) {
+    const partial = named.filter((a) => a.name.toLowerCase().includes(query));
+    const partialNames = [...new Set(partial.map((a) => a.name))];
+    if (partialNames.length === 1) {
+      foundAction = partial[0];
+    } else if (partialNames.length > 1) {
       return {
         content: [{
           type: "text",
-          text: `Ability "${params.abilityName}" not found. Did you mean one of: ${matches.join(", ")}?`,
+          text: `Ability "${params.abilityName}" is ambiguous. Candidates: ${partialNames.join(", ")}. Use the exact name.`,
+        }],
+      };
+    }
+  }
+
+  if (!foundAction) {
+    const matches = fuzzyMatch(params.abilityName, named.map((a) => a.name), 3);
+    const uniq = [...new Set(matches)];
+    if (uniq.length === 1) {
+      foundAction = named.find((a) => a.name === uniq[0]) ?? null;
+    } else if (uniq.length > 1) {
+      return {
+        content: [{
+          type: "text",
+          text: `Ability "${params.abilityName}" not found. Did you mean one of: ${uniq.join(", ")}?`,
         }],
       };
     }
@@ -1898,12 +2121,31 @@ export async function setSpecies(
   client: DdbClient,
   params: SetSpeciesParams
 ): Promise<ToolResult> {
+  // Validate against the race catalogue first: DDB accepts any id and then serves a broken character.
+  const races = await client.get<Array<{ entityRaceId: number; entityRaceTypeId: number; fullName?: string; baseName?: string }>>(
+    ENDPOINTS.gameData.races(),
+    "game-data:races",
+    86_400_000
+  );
+  const known = (races ?? []).filter((r) => r.entityRaceId === params.entityRaceId);
+  const match = known.find((r) => r.entityRaceTypeId === params.entityRaceTypeId);
+  if (!match) {
+    const hint = known.length > 0
+      ? ` Race ${params.entityRaceId} exists with entityRaceTypeId ${known.map((r) => r.entityRaceTypeId).join(", ")}.`
+      : "";
+    return {
+      content: [{
+        type: "text",
+        text: `Unknown species: entityRaceId ${params.entityRaceId} / entityRaceTypeId ${params.entityRaceTypeId} is not in the D&D Beyond race list.${hint} Nothing changed. Use search_races or get_race to find valid ids.`,
+      }],
+    };
+  }
   await client.put(
     ENDPOINTS.character.setRace(),
     { characterId: params.characterId, entityRaceId: params.entityRaceId, entityRaceTypeId: params.entityRaceTypeId },
     [`character:${params.characterId}`]
   );
-  return { content: [{ type: "text", text: `Set species on character ${params.characterId}.` }] };
+  return { content: [{ type: "text", text: `Set species to ${match.fullName || match.baseName || match.entityRaceId} on character ${params.characterId}.` }] };
 }
 
 interface SetAbilityScoreParams {
@@ -2029,21 +2271,50 @@ export async function addInventoryItems(
   client: DdbClient,
   params: AddInventoryItemsParams
 ): Promise<ToolResult> {
-  const items = params.equipment.map(item => ({
-    containerEntityId: params.characterId,
-    containerEntityTypeId: 1581111423, // Character container type
-    entityId: item.entityId,
-    entityTypeId: item.entityTypeId,
-    quantity: item.quantity,
-    originEntityId: null,
-    originEntityTypeId: null,
-  }));
-  await client.post(
-    ENDPOINTS.character.inventory.addItems(),
-    { characterId: params.characterId, equipment: items },
-    [`character:${params.characterId}`]
-  );
-  return { content: [{ type: "text", text: `Added ${params.equipment.length} item(s) to character ${params.characterId}.` }] };
+  // A stackable item already held (arrows, ink, rations…) gets its quantity raised, as the
+  // DDB web sheet does; anything else is added as its own entry (a second dagger is a second item).
+  const raised: string[] = [];
+  const toAdd: AddInventoryItemsParams["equipment"] = [];
+  let inventory: DdbCharacter["inventory"] = [];
+  try {
+    inventory = (await getFreshCharacter(client, params.characterId)).inventory ?? [];
+  } catch { /* stacking is best-effort; fall back to adding entries */ }
+  for (const item of params.equipment) {
+    const held = inventory.find((i) => i.definition?.id === item.entityId && i.definition?.stackable);
+    if (held) {
+      const quantity = held.quantity + item.quantity;
+      await client.put(
+        ENDPOINTS.character.inventory.setQuantity(),
+        { characterId: params.characterId, id: held.id, quantity },
+        [`character:${params.characterId}`]
+      );
+      raised.push(`${held.definition.name} ${held.quantity} → ${quantity}`);
+      held.quantity = quantity;
+    } else {
+      toAdd.push(item);
+    }
+  }
+
+  if (toAdd.length > 0) {
+    const items = toAdd.map(item => ({
+      containerEntityId: params.characterId,
+      containerEntityTypeId: 1581111423, // Character container type
+      entityId: item.entityId,
+      entityTypeId: item.entityTypeId,
+      quantity: item.quantity,
+      originEntityId: null,
+      originEntityTypeId: null,
+    }));
+    await client.post(
+      ENDPOINTS.character.inventory.addItems(),
+      { characterId: params.characterId, equipment: items },
+      [`character:${params.characterId}`]
+    );
+  }
+  const parts: string[] = [];
+  if (toAdd.length > 0) parts.push(`Added ${toAdd.length} new item(s) to character ${params.characterId}.`);
+  if (raised.length > 0) parts.push(`Raised quantity of items already held: ${raised.join(", ")}.`);
+  return { content: [{ type: "text", text: parts.join("\n") }] };
 }
 
 interface SetGoldParams {
@@ -2150,6 +2421,77 @@ export async function setClassFeatureChoice(
   return { content: [{ type: "text", text: `Set class feature choice on character ${params.characterId}.` }] };
 }
 
+interface SetSubclassParams {
+  characterId: number;
+  subclassId: number;
+  /** Character class id (classes[].id, shown under "Builder ids"); optional when the class is unambiguous. */
+  classMappingId?: number;
+}
+
+/**
+ * Sets a class's subclass. D&D Beyond has no separate subclass endpoint: the builder stores it as the
+ * class's "subclass" feature choice (type 7, e.g. choiceKey "7-266" for the Paladin's Sacred Oath) on
+ * class/feature/choice, with the subclass definition id as choiceValue. Verified live 2026-12-06.
+ */
+export async function setSubclass(
+  client: DdbClient,
+  params: SetSubclassParams
+): Promise<ToolResult> {
+  const char = await getFreshCharacter(client, params.characterId);
+  const classChoices: any[] = (char as any).choices?.class ?? [];
+  const subclassChoices = classChoices.filter((c) => c.type === 7);
+
+  let cls = params.classMappingId != null ? char.classes?.find((c) => c.id === params.classMappingId) : undefined;
+  if (params.classMappingId != null && !cls) {
+    return { content: [{ type: "text", text: `Character ${params.characterId} has no class with classMappingId ${params.classMappingId}. Nothing changed. See "Builder ids" in get_character.` }] };
+  }
+  if (!cls) {
+    const candidates = (char.classes ?? []).filter((c) =>
+      subclassChoices.some((ch) => findClassOwningFeature(char, ch.componentId) === c)
+    );
+    if (candidates.length !== 1) {
+      const why = candidates.length === 0
+        ? "No class on this character offers a subclass choice yet (most classes unlock it at level 3, some at 1 or 2)."
+        : `Several classes offer a subclass choice (${candidates.map((c) => `${c.definition.name} classMappingId ${c.id}`).join(", ")}); pass classMappingId.`;
+      return { content: [{ type: "text", text: `${why} Nothing changed.` }] };
+    }
+    cls = candidates[0];
+  }
+
+  const choice = subclassChoices.find((ch) => findClassOwningFeature(char, ch.componentId) === cls);
+  if (!choice) {
+    return { content: [{ type: "text", text: `${cls.definition.name} has no subclass choice at its current level (${cls.level}). Nothing changed.` }] };
+  }
+
+  // Validate against the catalogue: DDB accepts any id.
+  const subclasses = await client.get<Array<{ id: number; name: string }>>(
+    ENDPOINTS.gameData.subclasses(cls.definition.id),
+    `game-data:subclasses:${cls.definition.id}`,
+    86_400_000
+  );
+  const match = (subclasses ?? []).find((sc) => sc.id === params.subclassId);
+  if (!match) {
+    const known = (subclasses ?? []).slice(0, 20).map((sc) => `${sc.id}=${sc.name}`).join(", ");
+    return { content: [{ type: "text", text: `Subclass ${params.subclassId} is not a subclass of ${cls.definition.name} (class id ${cls.definition.id}). Nothing changed. Valid: ${known || "none returned"}. Use search_subclasses.` }] };
+  }
+
+  await client.put(
+    ENDPOINTS.character.setClassFeatureChoice(),
+    {
+      characterId: params.characterId,
+      classId: cls.definition.id,
+      classFeatureId: choice.componentId,
+      classMappingId: cls.id,
+      type: choice.type,
+      choiceKey: choice.id,
+      choiceValue: params.subclassId,
+      parentChoiceId: choice.parentChoiceId ?? null,
+    },
+    [`character:${params.characterId}`]
+  );
+  return { content: [{ type: "text", text: `Set ${cls.definition.name} subclass to ${match.name} on character ${params.characterId}.` }] };
+}
+
 interface SetRaceTraitChoiceParams {
   characterId: number;
   racialTraitId: number;
@@ -2206,102 +2548,186 @@ interface ResolveChoicesParams {
   characterId: number;
 }
 
+/** Option categories that are not ordinary character options (DM-granted boons, campaign tokens, ...). */
+const JUNK_OPTION_PATTERN = /\b(thread|runestone|renown|dark gift|supernatural gift|boon)s?\b/i;
+const JUNK_CHOICE_ASKS_PATTERN = /\b(thread|runestone|renown|gift|boon)s?\b/i;
+const ABILITY_LABELS = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"];
+const ABILITY_SCORE_CAP = 20;
+
+interface ChoiceOption { id: number; label: string; description?: string | null }
+
+function maxCastableSpellLevel(char: DdbCharacter): number {
+  const computed = computeSpellSlots(char);
+  const regular = computed.spellSlots.reduce((m, s) => Math.max(m, s.level), 0);
+  return Math.max(regular, computed.pactMagic?.level ?? 0);
+}
+
+function describeOptions(options: ChoiceOption[], limit = 12): string {
+  const shown = options.slice(0, limit).map((o) => `${o.id}=${o.label}`);
+  const more = options.length > limit ? `, ... ${options.length - limit} more` : "";
+  return shown.join(", ") + more;
+}
+
+/**
+ * Decides which option to pick for a choice, or why not. Never guesses on judgment calls
+ * (feats, spells, and anything with several plausible options): those stay unresolved.
+ */
+function pickChoiceOption(
+  char: DdbCharacter,
+  choice: any,
+  options: ChoiceOption[],
+  taken: Set<number>
+): { pick: ChoiceOption } | { reason: string; candidates: ChoiceOption[] } {
+  const label: string = choice.label ?? "";
+  if (options.length === 0) {
+    // Subclass choices (type 7) carry no options; they are set by subclass id.
+    const reason = choice.type === 7
+      ? "subclass: pick one with set_subclass (ids from search_subclasses)"
+      : "no options available";
+    return { reason, candidates: [] };
+  }
+
+  // 1. Drop options that are not real character options, unless the choice asks for them.
+  let candidates = options;
+  if (!JUNK_CHOICE_ASKS_PATTERN.test(label)) {
+    candidates = candidates.filter((o) => !JUNK_OPTION_PATTERN.test(o.label));
+  }
+  if (candidates.length === 0) return { reason: "only non-standard options (boons, threads, ...) offered", candidates: options };
+
+  // 2. Ability score choices: never raise a score past the cap; prefer the highest score that still fits.
+  const abilityOf = (o: ChoiceOption) => ABILITY_LABELS.findIndex((a) => o.label.toLowerCase().includes(a)) + 1;
+  if (candidates.every((o) => abilityOf(o) > 0)) {
+    const amount = Number(/by (\d)/i.exec(label)?.[1] ?? 2);
+    const fitting = candidates
+      .map((o) => ({ o, score: computeCharacterAbilityScore(char, abilityOf(o)) }))
+      .filter(({ score }) => score + amount <= ABILITY_SCORE_CAP)
+      .sort((x, y) => y.score - x.score);
+    if (fitting.length === 0) return { reason: `every ability score would exceed ${ABILITY_SCORE_CAP}`, candidates };
+    return { pick: fitting[0].o };
+  }
+
+  // 3. Spells: only options castable at this character's level, and only when unambiguous.
+  const isSpellChoice = /spell|cantrip/i.test(label);
+  if (isSpellChoice) {
+    const maxLevel = maxCastableSpellLevel(char);
+    candidates = candidates.filter((o) => {
+      const m = /(\d)(?:st|nd|rd|th)[- ]level|level (\d)/i.exec(`${o.label} ${o.description ?? ""}`);
+      const lvl = m ? Number(m[1] ?? m[2]) : null;
+      return lvl === null || lvl <= maxLevel;
+    });
+    if (candidates.length === 0) return { reason: `no spell castable at this level (max spell level ${maxLevel})`, candidates: options };
+    if (candidates.length > 1) return { reason: "spell choice needs a decision", candidates };
+    return { pick: candidates[0] };
+  }
+
+  // 4. Feats and other judgment calls: never auto-pick among several.
+  if (/feat|boon|subclass|fighting style|invocation|metamagic|maneuver/i.test(label) && candidates.length > 1) {
+    return { reason: "needs a decision", candidates };
+  }
+
+  // 5. Skill / tool / language / proficiency slots: first option not already used elsewhere.
+  if (/skill|language|tool|proficien|instrument/i.test(label)) {
+    const free = candidates.filter((o) => !taken.has(o.id));
+    if (free.length > 0) return { pick: free[0] };
+    return { reason: "all options already taken", candidates };
+  }
+
+  // 6. A single candidate, or an explicit default, is safe.
+  if (candidates.length === 1) return { pick: candidates[0] };
+  const def = choice.defaultSubtypes?.[0];
+  if (def) {
+    const match = candidates.find((o) => o.label === def);
+    if (match) return { pick: match };
+  }
+  return { reason: "ambiguous: several options and no safe default", candidates };
+}
+
 export async function resolveChoices(
   client: DdbClient,
   params: ResolveChoicesParams
 ): Promise<ToolResult> {
   const MAX_ITERATIONS = 8;
   const resolved: string[] = [];
-  const skipped: string[] = [];
-  const configFixed: string[] = [];
+  const unresolvedItems = new Map<string, string>();
+  const attempted = new Set<string>();
+  const notes: string[] = [];
+  const optionalCampaign = new Set<string>();
 
-  // First, fix missing configuration fields
-  const initialChar = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(params.characterId),
-    `resolve-init:${params.characterId}:${Date.now()}`,
-    1
-  );
+  const fetchChar = (tag: string) =>
+    client.get<DdbCharacter>(ENDPOINTS.character.get(params.characterId), `${tag}:${params.characterId}:${Date.now()}`, 1);
+
+  // Configuration is only reported, never changed: switching the ability-score method silently
+  // rewrites the character's scores.
+  const initialChar = await fetchChar("resolve-init");
   const config = (initialChar as any).configuration ?? {};
-
-  if (!config.abilityScoreType) {
-    try {
-      await client.put(
-        ENDPOINTS.character.setAbilityScoreType(),
-        { characterId: params.characterId, abilityScoreType: 1 },
-        [`character:${params.characterId}`]
-      );
-      configFixed.push("abilityScoreType → Standard Array");
-    } catch { /* ignore */ }
-  }
-
-  if (!config.startingEquipmentType) {
-    try {
-      await client.put(
-        ENDPOINTS.character.inventory.setStartingType(),
-        { characterId: params.characterId, startingEquipmentType: 1 },
-        [`character:${params.characterId}`]
-      );
-      configFixed.push("startingEquipmentType → Normal");
-    } catch { /* ignore */ }
-  }
+  if (!config.abilityScoreType) notes.push("abilityScoreType is not set (use set_ability_score_type); left unchanged.");
+  if (!config.startingEquipmentType) notes.push("startingEquipmentType is not set (use set_starting_equipment_type); left unchanged.");
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
-    const char = await client.get<DdbCharacter>(
-      ENDPOINTS.character.get(params.characterId),
-      `resolve:${params.characterId}:${Date.now()}`,
-      1 // no cache
-    );
+    const char = iteration === 0 ? initialChar : await fetchChar("resolve");
 
-    // Build choiceDefinitions lookup
     const choiceDefs = (char as any).choices?.choiceDefinitions ?? [];
-    const defMap = new Map<string, any[]>();
+    const defMap = new Map<string, ChoiceOption[]>();
     for (const cd of choiceDefs) {
       if (cd.options?.length) defMap.set(cd.id, cd.options);
     }
 
-    // Gather unresolved choices
     const choices = (char as any).choices ?? {};
-    const unresolved: Array<{ category: string; choice: any }> = [];
+    const pending: Array<{ category: string; choice: any }> = [];
+    const takenByDef = new Map<string, Set<number>>();
     for (const [key, val] of Object.entries(choices)) {
-      if (key === "choiceDefinitions") continue;
-      const arr = val as any[];
-      if (!Array.isArray(arr)) continue;
-      for (const c of arr) {
-        if (!c.optionValue) unresolved.push({ category: key, choice: c });
+      if (key === "choiceDefinitions" || !Array.isArray(val)) continue;
+      for (const c of val as any[]) {
+        const defKey = `${c.componentTypeId}-${c.type}`;
+        if (c.optionValue) {
+          if (!takenByDef.has(defKey)) takenByDef.set(defKey, new Set());
+          takenByDef.get(defKey)!.add(c.optionValue);
+        } else {
+          pending.push({ category: key, choice: c });
+        }
       }
     }
-
-    if (unresolved.length === 0) break;
+    if (pending.length === 0) break;
 
     let progressMade = false;
     const charClass = char.classes?.[0];
     const classId = charClass?.definition?.id;
     const classMappingId = charClass?.id;
 
-    for (const { category, choice } of unresolved) {
-      // Find option ID from optionIds or choiceDefinitions
-      let optionId: number | null = null;
-      if (choice.optionIds?.length > 0) {
-        optionId = choice.optionIds[0];
-      } else {
-        const defKey = `${choice.componentTypeId}-${choice.type}`;
-        const options = defMap.get(defKey);
-        if (options?.length) {
-          // Prefer default if specified
-          if (choice.defaultSubtypes?.length > 0) {
-            const match = options.find((o: any) => o.label === choice.defaultSubtypes[0]);
-            optionId = match?.id ?? options[0].id;
-          } else {
-            optionId = options[0].id;
-          }
-        }
-      }
-
-      if (!optionId) {
-        skipped.push(`${category}:${choice.id}`);
+    for (const { category, choice } of pending) {
+      const itemKey = `${category}:${choice.id}`;
+      if (attempted.has(itemKey)) continue;
+      if (isCampaignOnlyChoice(char, category, choice)) {
+        attempted.add(itemKey);
+        optionalCampaign.add(choiceParentName(char, category, choice.componentId)!);
         continue;
       }
 
+      const defKey = `${choice.componentTypeId}-${choice.type}`;
+      const defOptions = defMap.get(defKey) ?? [];
+      const inline: ChoiceOption[] = (choice.options ?? []).filter((o: any) => o && o.id != null);
+      const byId = new Map<number, ChoiceOption>([...defOptions, ...inline].map((o) => [o.id, o]));
+      let options: ChoiceOption[];
+      if (choice.optionIds?.length > 0) {
+        options = choice.optionIds.map((id: number) => byId.get(id) ?? { id, label: `option ${id}` });
+      } else {
+        options = [...byId.values()];
+      }
+
+      const taken = takenByDef.get(defKey) ?? new Set<number>();
+      const decision = pickChoiceOption(char, choice, options, taken);
+      const title = `${category} ${choice.id} "${describeChoiceLabel(char, category, choice)}"`;
+
+      if (!("pick" in decision)) {
+        attempted.add(itemKey);
+        unresolvedItems.set(
+          itemKey,
+          `${title}: ${decision.reason}. Options: ${describeOptions(decision.candidates) || "none"}`
+        );
+        continue;
+      }
+
+      const optionId = decision.pick.id;
       try {
         switch (category) {
           case "background":
@@ -2331,40 +2757,55 @@ export async function resolveChoices(
             }, [`character:${params.characterId}`]);
             break;
           default:
-            skipped.push(`${category}:${choice.id}`);
+            attempted.add(itemKey);
+            unresolvedItems.set(itemKey, `${title}: category "${category}" has no setter. Options: ${describeOptions(options)}`);
             continue;
         }
-        resolved.push(`${category}: ${choice.label || choice.id}`);
+        attempted.add(itemKey);
+        taken.add(optionId);
+        takenByDef.set(defKey, taken);
+        resolved.push(`${title} -> ${decision.pick.label} (option ${optionId})`);
         progressMade = true;
-      } catch {
-        skipped.push(`${category}:${choice.id}`);
+      } catch (error) {
+        attempted.add(itemKey);
+        unresolvedItems.set(
+          itemKey,
+          `${title}: write failed (${error instanceof Error ? error.message : String(error)}). Options: ${describeOptions(options)}`
+        );
       }
     }
 
     if (!progressMade) break;
   }
 
-  // Final count
-  const finalChar = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(params.characterId),
-    `resolve-final:${params.characterId}:${Date.now()}`,
-    1
-  );
+  // Final state: whatever is still unset, itemised so the caller can use set_*_choice.
+  const finalChar = await fetchChar("resolve-final");
   const finalChoices = (finalChar as any).choices ?? {};
-  let remaining = 0;
+  const remainingKeys: string[] = [];
   for (const [key, val] of Object.entries(finalChoices)) {
-    if (key === "choiceDefinitions") continue;
-    const arr = val as any[];
-    if (!Array.isArray(arr)) continue;
-    remaining += arr.filter((c: any) => !c.optionValue).length;
+    if (key === "choiceDefinitions" || !Array.isArray(val)) continue;
+    for (const c of val as any[]) {
+      if (c.optionValue) continue;
+      if (isCampaignOnlyChoice(finalChar, key, c)) {
+        optionalCampaign.add(choiceParentName(finalChar, key, c.componentId)!);
+        continue;
+      }
+      remainingKeys.push(`${key}:${c.id}`);
+    }
   }
+  const unresolvedLines = remainingKeys.map(
+    (k) => unresolvedItems.get(k) ?? `${k}: not attempted (iteration limit reached)`
+  );
 
   const lines = [
-    `Auto-resolved ${resolved.length} choices on ${finalChar.name}.`,
-    ...(configFixed.length > 0 ? [`Configuration set: ${configFixed.join(", ")}`] : []),
-    ...(resolved.length > 0 ? [`Resolved: ${resolved.join(", ")}`] : []),
-    ...(skipped.length > 0 ? [`Skipped (no options): ${skipped.length}`] : []),
-    ...(remaining > 0 ? [`Remaining unresolved: ${remaining}`] : ["All choices resolved."]),
+    `Auto-resolved ${resolved.length} choice(s) on ${finalChar.name}; ${unresolvedLines.length} left unresolved.`,
+    ...notes.map((n) => `Note: ${n}`),
+    ...(resolved.length > 0 ? [`Resolved:`, ...resolved.map((r) => `  - ${r}`)] : []),
+    ...(unresolvedLines.length > 0
+      ? [`Unresolved (set with set_race_trait_choice / set_class_feature_choice / set_background_choice / set_feat_choice; choiceKey is the id shown):`,
+         ...unresolvedLines.map((r) => `  - ${r}`)]
+      : ["All choices resolved."]),
+    ...(optionalCampaign.size > 0 ? [optionalCampaignLine(optionalCampaign)] : []),
   ];
 
   return { content: [{ type: "text", text: lines.join("\n") }] };

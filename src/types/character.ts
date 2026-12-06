@@ -2,7 +2,7 @@ export interface DdbCharacter {
   id: number;
   readonlyUrl: string;
   name: string;
-  race: DdbRace;
+  race: DdbRace | null;
   classes: DdbClass[];
   background: DdbBackground;
   stats: DdbAbilityScore[];
@@ -29,6 +29,16 @@ export interface DdbCharacter {
   feats: DdbFeat[];
   notes: DdbNotes;
   level?: number;
+  inspiration?: boolean;
+  /** Active conditions; `level` only matters for Exhaustion. */
+  conditions?: Array<{ id: number; level?: number | null }> | null;
+  gender?: string | null;
+  age?: number | string | null;
+  hair?: string | null;
+  eyes?: string | null;
+  skin?: string | null;
+  height?: string | null;
+  weight?: number | string | null;
   /**
    * Older payloads: one object. character-service v5: one row per pact slot level, with
    * `available` often 0 (see utils/character-spell-slots.ts).
@@ -180,6 +190,7 @@ export interface DdbInventoryItem {
     /** 1 = light, 2 = medium, 3 = heavy, 4 = shield. More reliable than `type`, which DDB often leaves empty. */
     armorTypeId?: number | null;
     filterType?: string;
+    stackable?: boolean;
   };
   equipped: boolean;
   isAttuned?: boolean;

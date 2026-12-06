@@ -28,6 +28,7 @@ import {
   setBackground,
   setBackgroundChoice,
   setClassFeatureChoice,
+  setSubclass,
   setRaceTraitChoice,
   setFeatChoice,
   resolveChoices,
@@ -457,10 +458,10 @@ export async function buildServer(
 
   server.tool(
     "add_class",
-    "Add a class to a character at a specified level",
+    "Add a class to a character at a specified level. classId (the class definition id) is shown as (id N) in search_classes / get_class.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
-      classId: z.coerce.number().int().positive().describe("Class ID. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
+      classId: z.coerce.number().int().positive().describe("Class definition ID, shown as (id N) in search_classes / get_class. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
       level: z.coerce.number().int().min(1).max(20).describe("Class level to set"),
     },
     WRITE_OVERWRITE,
@@ -474,10 +475,10 @@ export async function buildServer(
 
   server.tool(
     "set_background",
-    "Set a character's background",
+    "Set a character's background. backgroundId is shown as (id N) in search_backgrounds / get_background.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
-      backgroundId: z.coerce.number().int().positive().describe("Background ID"),
+      backgroundId: z.coerce.number().int().positive().describe("Background ID, shown as (id N) in search_backgrounds / get_background"),
     },
     WRITE_IDEMPOTENT,
     async (params) =>
@@ -489,7 +490,7 @@ export async function buildServer(
 
   server.tool(
     "set_background_choice",
-    "Configure a background proficiency or equipment choice",
+    "Configure a background proficiency or equipment choice. type, choiceKey and the option ids (choiceValue) are listed under 'Builder ids', Pending choices, in get_character (also reported by resolve_choices).",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       type: z.coerce.number().int().describe("Choice type"),
@@ -508,7 +509,7 @@ export async function buildServer(
 
   server.tool(
     "set_class_feature_choice",
-    "Resolve a class feature choice (e.g., warlock invocation, fighting style). Get choice data from the character's choices.class array.",
+    "Resolve a class feature choice (e.g., warlock invocation, fighting style). Every pending choice with classId, classFeatureId, classMappingId, type, choiceKey and option ids is listed under 'Builder ids' in get_character. For the subclass (type 7) use set_subclass.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       classId: z.coerce.number().int().positive().describe("The class definition ID"),
@@ -534,8 +535,25 @@ export async function buildServer(
   );
 
   server.tool(
+    "set_subclass",
+    "Choose a class's subclass (e.g. Oath of Devotion). subclassId is shown as (id N) in search_subclasses / get_subclass. D&D Beyond stores this as the class's subclass feature choice, so the class must have reached its subclass level (see get_character Pending choices). Validates the id against the class's subclass list first.",
+    {
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      subclassId: z.coerce.number().int().positive().describe("Subclass definition ID, shown as (id N) in search_subclasses / get_subclass"),
+      classMappingId: z.coerce.number().int().positive().optional().describe("The character's class mapping ID (Builder ids in get_character); only needed when several classes offer a subclass"),
+    },
+    WRITE_IDEMPOTENT,
+    async (params) =>
+      setSubclass(client, {
+        characterId: params.characterId,
+        subclassId: params.subclassId,
+        classMappingId: params.classMappingId,
+      })
+  );
+
+  server.tool(
     "set_race_trait_choice",
-    "Resolve a race/species trait choice (e.g., giant ancestry, ability score increase, language). Get choice data from the character's choices.race array.",
+    "Resolve a race/species trait choice (e.g., giant ancestry, ability score increase, language). Every pending choice with racialTraitId, type, choiceKey and option ids is listed under 'Builder ids' in get_character.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       racialTraitId: z.coerce.number().int().positive().describe("The racial trait component ID"),
@@ -556,7 +574,7 @@ export async function buildServer(
 
   server.tool(
     "set_feat_choice",
-    "Resolve a feat choice (e.g., ability score increase option on an origin feat). Get choice data from the character's choices.feat array.",
+    "Resolve a feat choice (e.g., ability score increase option on an origin feat). Every pending choice with featId, type, choiceKey and option ids is listed under 'Builder ids' in get_character.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       featId: z.coerce.number().int().positive().describe("The feat component ID"),
@@ -577,7 +595,7 @@ export async function buildServer(
 
   server.tool(
     "resolve_choices",
-    "Auto-resolve all unresolved builder choices on a character by picking the first available option for each. Handles cascading choices (resolving one may unlock more). Use after create_character to make the character builder-complete.",
+    "Auto-resolve only the unambiguous builder choices (single valid option, ability score increases that stay at or under 20, skill/tool/language slots); skips boons/threads/runestones, feats, and spells above the castable level. Never changes the ability-score method. Returns an itemised list of what was picked and what is left unresolved (choice key + option ids) for set_*_choice.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
     },
@@ -590,11 +608,11 @@ export async function buildServer(
 
   server.tool(
     "set_species",
-    "Set a character's species (race)",
+    "Set a character's species (race). entityRaceId and entityRaceTypeId are shown in search_races / get_race.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
-      entityRaceId: z.coerce.number().int().positive().describe("Race entity ID"),
-      entityRaceTypeId: z.coerce.number().int().positive().describe("Race entity type ID"),
+      entityRaceId: z.coerce.number().int().positive().describe("entityRaceId, shown in search_races / get_race"),
+      entityRaceTypeId: z.coerce.number().int().positive().describe("entityRaceTypeId, shown in search_races / get_race"),
     },
     WRITE_IDEMPOTENT,
     async (params) =>
@@ -641,11 +659,11 @@ export async function buildServer(
 
   server.tool(
     "set_class_level",
-    "Set a character's class level. Requires the classMappingId (from the character's classes array, the 'id' field on each class entry).",
+    "Set a character's class level. Requires classId (class definition id, see search_classes) and classMappingId (the character's own class id): both are listed under 'Builder ids' in get_character.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
-      classId: z.coerce.number().int().positive().describe("The class definition ID"),
-      classMappingId: z.coerce.number().int().positive().describe("The character's class mapping ID (classes[].id)"),
+      classId: z.coerce.number().int().positive().describe("The class definition ID (Builder ids in get_character, or search_classes)"),
+      classMappingId: z.coerce.number().int().positive().describe("The character's class mapping ID (classMappingId under Builder ids in get_character)"),
       level: z.coerce.number().int().min(1).max(20).describe("The level to set (1-20)"),
     },
     WRITE_IDEMPOTENT,
@@ -823,7 +841,7 @@ export async function buildServer(
   // Register reference tools - monsters
   server.tool(
     "search_monsters",
-    "Search for monsters by name, CR, type, or size. Supports pagination and homebrew. Note: CR/type/size filters search the first 200 alphabetical monsters. For best results, combine filters with a name search term.",
+    "Search for monsters by name, CR, type, or size. Supports pagination and homebrew. CR/type/size filters scan the whole monster index (can take a few seconds); at most 50 rows are shown with a note on how many more match, so narrow the filter if needed.",
     {
       name: z.string().optional().describe("Monster name (partial match)"),
       cr: z.coerce.number().min(0).max(30).optional().describe("Challenge Rating"),
@@ -931,12 +949,14 @@ export async function buildServer(
 
   server.tool(
     "list_sources",
-    "List the account's source books (id + name) as JSON",
+    "List source books (id, short name, full title, category) as paged JSON {total, page, pages, limit, ownershipKnown, sources}. Each source has an `owned` flag only when D&D Beyond's config provides ownership data.",
     {
       nameFilter: z.string().optional().describe("Filter to source names containing this text (partial match, case-insensitive) — the full unfiltered list can be very large."),
+      page: z.coerce.number().int().min(1).optional().describe("Page number (default 1)."),
+      limit: z.coerce.number().int().min(1).max(200).optional().describe("Sources per page (default 50, max 200)."),
     },
     READ_ONLY,
-    async (params) => listSources(client, params.nameFilter),
+    async (params) => listSources(client, params.nameFilter, { page: params.page, limit: params.limit }),
   );
 
   // Register reference tools - feats

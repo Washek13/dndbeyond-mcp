@@ -77,7 +77,7 @@ describe("searchClasses edition", () => {
     const result = await searchClasses(mockClient([fighterLegacy, fighterCurrent]), {});
     const text = result.content[0].text;
     expect(text.match(/\*\*Fighter\*\*/g)).toHaveLength(2);
-    expect(text).toMatch(/\*\*Fighter\*\* \*\(Legacy\)\*/);
+    expect(text).toMatch(/\*\*Fighter\*\* \[2014\]/);
   });
 
   it("collapses to the requested edition's variant", async () => {
@@ -160,7 +160,7 @@ describe("searchBackgrounds and getBackground edition", () => {
   it("tags legacy rows when listing both editions", async () => {
     const result = await searchBackgrounds(mockClient([nobleLegacy, nobleCurrent]), {});
     expect(result.content[0].text.match(/\*\*Noble\*\*/g)).toHaveLength(2);
-    expect(result.content[0].text).toMatch(/\*\*Noble\*\* \*\(Legacy\)\*/);
+    expect(result.content[0].text).toMatch(/\*\*Noble\*\* \[2014\]/);
   });
 
   it("returns the 2024 background's ability score choices", async () => {
@@ -243,8 +243,8 @@ describe("searchRaces and getRace edition", () => {
   it("tags legacy rows when listing without an edition filter", async () => {
     const result = await searchRaces(mockClient([highElf, elf2024]), {});
     const text = result.content[0].text;
-    expect(text).toMatch(/\*\*High Elf\*\* \*\(Legacy\)\*/);
-    expect(text).not.toMatch(/\*\*Elf\*\* \*\(Legacy\)\*/);
+    expect(text).toMatch(/\*\*High Elf\*\* \[2014\]/);
+    expect(text).not.toMatch(/\*\*Elf\*\* \[2014\]/);
   });
 
   it("get_race returns full details plus racial traits", async () => {

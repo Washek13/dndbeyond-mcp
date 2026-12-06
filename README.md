@@ -124,7 +124,7 @@ Anotace nástrojů (viz `src/server.ts`) říkají klientovi, co nástroj dělá
 
 Přidávají (`destructiveHint: false`): `add_condition`, `create_character`, `add_class`, `add_inventory_items`.
 
-Přepisují / odebírají (`destructiveHint: true`): `update_hp`, `set_inspiration`, `remove_condition`, `update_spell_slots`, `update_death_saves`, `update_currency`, `use_ability`, `update_pact_magic`, `long_rest`, `short_rest`, `cast_spell`, `delete_character`, `set_background`, `set_background_choice`, `set_class_feature_choice`, `set_race_trait_choice`, `set_feat_choice`, `resolve_choices`, `set_species`, `set_ability_score`, `update_character_name`, `set_class_level`, `set_ability_score_type`, `set_starting_equipment_type`, `set_gold`, `update_description`.
+Přepisují / odebírají (`destructiveHint: true`): `update_hp`, `set_inspiration`, `remove_condition`, `update_spell_slots`, `update_death_saves`, `update_currency`, `use_ability`, `update_pact_magic`, `long_rest`, `short_rest`, `cast_spell`, `delete_character`, `set_background`, `set_background_choice`, `set_class_feature_choice`, `set_race_trait_choice`, `set_feat_choice`, `set_subclass`, `resolve_choices`, `set_species`, `set_ability_score`, `update_character_name`, `set_class_level`, `set_ability_score_type`, `set_starting_equipment_type`, `set_gold`, `update_description`.
 
 **Důležité:** tyto nástroje mění vaši reálnou postavu na D&D Beyond. V klientovi je nechte v **výchozím režimu „ask“** (potvrzení při každém volání). **Nepřidávejte je do allow-listu** oprávnění v Claude Code (`permissions.allow`). Do allow-listu lze případně dát jen čtecí nástroje.
 

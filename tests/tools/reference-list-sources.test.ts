@@ -26,14 +26,14 @@ describe("listSources nameFilter", () => {
     } as unknown as DdbClient;
 
     const filtered = await listSources(client, "tasha");
-    expect(JSON.parse(filtered.content[0].text as string)).toEqual([
+    expect(JSON.parse(filtered.content[0].text as string).sources).toEqual([
       { id: 2, name: "Tasha's Cauldron of Everything" },
     ]);
 
     const unfiltered = await listSources(client);
-    expect(JSON.parse(unfiltered.content[0].text as string)).toHaveLength(3);
+    expect(JSON.parse(unfiltered.content[0].text as string).sources).toHaveLength(3);
 
     const noMatch = await listSources(client, "nonexistent book");
-    expect(JSON.parse(noMatch.content[0].text as string)).toEqual([]);
+    expect(JSON.parse(noMatch.content[0].text as string).sources).toEqual([]);
   });
 });

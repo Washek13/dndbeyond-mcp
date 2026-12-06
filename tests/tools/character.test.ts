@@ -470,7 +470,7 @@ describe("listCharacters - fault tolerance and missing data", () => {
 
     for (const detail of ["summary", "sheet", "full"] as const) {
       const result = await getCharacter(client, { characterId: 12345, detail });
-      expect(result.content[0].text).toContain("Race: No race");
+      expect(result.content[0].text).toContain("Species: not set");
     }
   });
 });
