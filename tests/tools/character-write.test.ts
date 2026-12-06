@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { updateHp, updateSpellSlots, updateDeathSaves, updateCurrency, useAbility } from "../../src/tools/character.js";
+import { updateHp, updateSpellSlots, updateDeathSaves, updateCurrency, useAbility, getFreshCharacter } from "../../src/tools/character.js";
 import type { DdbClient } from "../../src/api/client.js";
 import { HttpError } from "../../src/resilience/index.js";
 import type { DdbCharacter } from "../../src/types/character.js";
@@ -518,5 +518,36 @@ describe("updateHp with temporary HP", () => {
       ["character:123"]
     );
     expect(result.content[0].text).toContain("(0 temp HP)");
+  });
+});
+
+describe("write tools read fresh character data", () => {
+  it("getFreshCharacter bypasses the shared character cache entry with a unique short-lived key", async () => {
+    const get = vi.fn().mockResolvedValue(mockCharacter);
+    const client = { get } as unknown as DdbClient;
+
+    await getFreshCharacter(client, 123);
+    await getFreshCharacter(client, 123);
+
+    const keys = get.mock.calls.map((call) => call[1]);
+    expect(keys[0]).not.toBe("character:123");
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(get.mock.calls[0][2]).toBe(1);
+  });
+
+  it("updateHp and delta currency never read the 60s character:<id> cache entry", async () => {
+    const get = vi.fn().mockResolvedValue(mockCharacter);
+    const put = vi.fn().mockResolvedValue({});
+    const client = { get, put } as unknown as DdbClient;
+
+    await updateHp(client, { characterId: 123, hpChange: -3 });
+    await updateCurrency(client, { characterId: 123, currency: "gp", delta: 10 });
+
+    expect(get).toHaveBeenCalledTimes(2);
+    for (const call of get.mock.calls) {
+      expect(call[1]).not.toBe("character:123");
+    }
+    // the write itself still invalidates the shared entry
+    expect(put.mock.calls[0][2]).toEqual(["character:123"]);
   });
 });

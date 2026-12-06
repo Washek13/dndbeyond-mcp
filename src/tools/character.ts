@@ -1032,15 +1032,27 @@ interface UpdateHpParams {
   tempHp?: number;
 }
 
+let freshReadCounter = 0;
+
+/**
+ * Reads a character for a read-modify-write tool. The normal 60s cache is bypassed
+ * (unique throw-away key, 1 ms TTL) so new values are never computed from data that was
+ * changed elsewhere (web app, other player) since it was cached. The write that follows
+ * invalidates the shared `character:<id>` entry, so later reads are fresh too.
+ */
+export async function getFreshCharacter(client: DdbClient, characterId: number): Promise<DdbCharacter> {
+  return client.get<DdbCharacter>(
+    ENDPOINTS.character.get(characterId),
+    `character-fresh:${characterId}:${Date.now()}:${freshReadCounter++}`,
+    1
+  );
+}
+
 export async function updateHp(
   client: DdbClient,
   params: UpdateHpParams
 ): Promise<{ content: Array<{ type: "text"; text: string }> }> {
-  const character = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(params.characterId),
-    `character:${params.characterId}`,
-    60_000
-  );
+  const character = await getFreshCharacter(client, params.characterId);
 
   const newRemovedHp = Math.max(
     0,
@@ -1140,11 +1152,7 @@ export async function addCondition(
   client: DdbClient,
   params: AddConditionParams
 ): Promise<ToolResult> {
-  const character = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(params.characterId),
-    `character:${params.characterId}`,
-    60_000
-  );
+  const character = await getFreshCharacter(client, params.characterId);
   const maxHp = calculateMaxHp(character);
 
   await client.put(
@@ -1227,11 +1235,7 @@ export async function updateSpellSlots(
   }
 
   try {
-    const character = await client.get<DdbCharacter>(
-      ENDPOINTS.character.get(params.characterId),
-      `character:${params.characterId}`,
-      60_000
-    );
+    const character = await getFreshCharacter(client, params.characterId);
     const slot = computeSpellSlots(character).spellSlots.find((s) => s.level === params.level);
     if (!slot) {
       return {
@@ -1301,11 +1305,7 @@ export async function updateDeathSaves(
   }
 
   try {
-    const character = await client.get<DdbCharacter>(
-      ENDPOINTS.character.get(params.characterId),
-      `character:${params.characterId}`,
-      60_000
-    );
+    const character = await getFreshCharacter(client, params.characterId);
 
     // DDB requires both counts; keep the one that isn't being changed.
     const body = {
@@ -1366,11 +1366,7 @@ export async function updateCurrency(
 
   if (params.delta !== undefined) {
     // Delta mode: fetch current currency and add/subtract
-    const character = await client.get<DdbCharacter>(
-      ENDPOINTS.character.get(params.characterId),
-      `character:${params.characterId}`,
-      60_000
-    );
+    const character = await getFreshCharacter(client, params.characterId);
     const current = character.currencies?.[params.currency] ?? 0;
     finalAmount = Math.max(0, current + params.delta);
 
@@ -1437,11 +1433,7 @@ export async function updatePactMagic(
   }
 
   try {
-    const character = await client.get<DdbCharacter>(
-      ENDPOINTS.character.get(params.characterId),
-      `character:${params.characterId}`,
-      60_000
-    );
+    const character = await getFreshCharacter(client, params.characterId);
     const pact = computeSpellSlots(character).pactMagic;
     if (!pact) {
       return {
@@ -1542,11 +1534,7 @@ export async function castSpell(
   try {
     const character = await withSubclassSpells(
       client,
-      await client.get<DdbCharacter>(
-        ENDPOINTS.character.get(params.characterId),
-        `character:${params.characterId}`,
-        60_000
-      )
+      await getFreshCharacter(client, params.characterId)
     );
 
     // Find the spell in character's spell lists — resolve only against spells
@@ -1671,11 +1659,7 @@ export async function useAbility(
   }
 
   // Fetch character data to find the action's id and entityTypeId
-  const character = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(params.characterId),
-    `character:${params.characterId}`,
-    60_000
-  );
+  const character = await getFreshCharacter(client, params.characterId);
 
   // Collect all actions into a flat list
   const actions = character.actions ?? {};
