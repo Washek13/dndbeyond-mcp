@@ -1093,7 +1093,7 @@ export async function buildServer(
       })
   );
 
-  return { server: realServer, client };
+  return { server, client };
 }
 
 /** Connect the full (read+write) server to stdio -- what dndtools, and any other
