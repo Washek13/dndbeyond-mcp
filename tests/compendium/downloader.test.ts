@@ -207,6 +207,7 @@ describe("writeCompendiumSnapshot", () => {
       expect((await readdir(outputDir)).sort()).toEqual([
         ...COMPENDIUM_CATEGORIES.map((category) => `${category}.json`),
         "manifest.json",
+        ".dndbeyond-mcp-compendium",
       ].sort());
 
       for (const category of COMPENDIUM_CATEGORIES) {
@@ -239,14 +240,62 @@ describe("writeCompendiumSnapshot", () => {
 
     try {
       await mkdir(outputDir);
-      await writeFile(join(outputDir, "sentinel.json"), "old snapshot", "utf8");
+      await writeFile(join(outputDir, "manifest.json"), "old snapshot", "utf8");
 
       await expect(writeCompendiumSnapshot(failingClient(), outputDir)).rejects.toThrow("spell endpoint failed");
-      expect(await readFile(join(outputDir, "sentinel.json"), "utf8")).toBe("old snapshot");
+      expect(await readFile(join(outputDir, "manifest.json"), "utf8")).toBe("old snapshot");
       expect((await readdir(root)).filter((name) => name.startsWith(".compendium-")))
         .toEqual([".compendium-checkpoint"]);
       expect(JSON.parse(await readFile(join(root, ".compendium-checkpoint", "game-config.json"), "utf8")))
         .toMatchObject({ category: "game-config", count: 1 });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to replace a non-empty directory that is not a compendium snapshot", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ddb-compendium-"));
+    const outputDir = join(root, "documents");
+
+    try {
+      await mkdir(join(outputDir, "nested"), { recursive: true });
+      await writeFile(join(outputDir, "important.txt"), "keep me", "utf8");
+      await writeFile(join(outputDir, "nested", "a.txt"), "keep me too", "utf8");
+
+      await expect(writeCompendiumSnapshot(completeMockClient().client, outputDir)).rejects.toThrow("Refusing to replace");
+      expect(await readFile(join(outputDir, "important.txt"), "utf8")).toBe("keep me");
+      expect(await readFile(join(outputDir, "nested", "a.txt"), "utf8")).toBe("keep me too");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to replace a directory with a manifest.json plus foreign files", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ddb-compendium-"));
+    const outputDir = join(root, "project");
+
+    try {
+      await mkdir(outputDir);
+      await writeFile(join(outputDir, "manifest.json"), "{}", "utf8");
+      await writeFile(join(outputDir, "notes.txt"), "keep me", "utf8");
+
+      await expect(writeCompendiumSnapshot(completeMockClient().client, outputDir)).rejects.toThrow("Refusing to replace");
+      expect(await readFile(join(outputDir, "notes.txt"), "utf8")).toBe("keep me");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("replaces an empty directory and a previous snapshot", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ddb-compendium-"));
+    const outputDir = join(root, "compendium");
+
+    try {
+      await mkdir(outputDir);
+      await writeCompendiumSnapshot(completeMockClient().client, outputDir);
+      await writeCompendiumSnapshot(completeMockClient().client, outputDir);
+      expect((await readdir(outputDir)).sort()).toContain("manifest.json");
+      expect((await readdir(root)).filter((name) => name.endsWith("-previous"))).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

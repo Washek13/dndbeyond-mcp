@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { ENDPOINTS } from "../api/endpoints.js";
 import type { DdbClient } from "../api/client.js";
@@ -442,15 +442,48 @@ function isMissingPath(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
+const SNAPSHOT_MARKER = ".dndbeyond-mcp-compendium";
+const SNAPSHOT_FILE_NAMES = new Set<string>([
+  "manifest.json",
+  SNAPSHOT_MARKER,
+  ...COMPENDIUM_CATEGORIES.map((category) => `${category}.json`),
+]);
+
+/**
+ * Refuses to touch an existing output path unless it is missing, an empty directory,
+ * or a directory that only holds files this tool writes (and has our marker or manifest).
+ * Returns true when an existing snapshot directory has to be replaced.
+ */
+async function assertReplaceableOutput(outputDir: string): Promise<boolean> {
+  let info;
+  try {
+    info = await stat(outputDir);
+  } catch (error) {
+    if (isMissingPath(error)) return false;
+    throw error;
+  }
+  if (!info.isDirectory()) {
+    throw new Error(`Refusing to replace ${outputDir}: it exists and is not a directory`);
+  }
+  const entries = await readdir(outputDir);
+  if (entries.length === 0) return true;
+  const looksLikeSnapshot = entries.includes(SNAPSHOT_MARKER) || entries.includes("manifest.json");
+  if (!looksLikeSnapshot || entries.some((entry) => !SNAPSHOT_FILE_NAMES.has(entry))) {
+    throw new Error(
+      `Refusing to replace ${outputDir}: it is not empty and not a compendium snapshot written by this tool. ` +
+        "Choose a new or empty output directory.",
+    );
+  }
+  return true;
+}
+
 async function installSnapshot(stagingDir: string, outputDir: string): Promise<void> {
   const backupDir = `${stagingDir}-previous`;
   let movedPrevious = false;
 
-  try {
+  if (await assertReplaceableOutput(outputDir)) {
     await rename(outputDir, backupDir);
     movedPrevious = true;
-  } catch (error) {
-    if (!isMissingPath(error)) throw error;
   }
 
   try {
@@ -466,7 +499,13 @@ async function installSnapshot(stagingDir: string, outputDir: string): Promise<v
     throw error;
   }
 
-  if (movedPrevious) await rm(backupDir, { recursive: true, force: true });
+  if (movedPrevious) {
+    // Remove only the known snapshot files, never recursively; rmdir fails if anything else is left.
+    for (const name of await readdir(backupDir)) {
+      if (SNAPSHOT_FILE_NAMES.has(name)) await rm(join(backupDir, name), { force: true });
+    }
+    await rmdir(backupDir);
+  }
 }
 
 export async function writeCompendiumSnapshot(
@@ -480,6 +519,7 @@ export async function writeCompendiumSnapshot(
   const onProgress = options.onProgress ?? (() => {});
   const checkpointDir = join(parentDir, `.${basename(outputDir)}-checkpoint`);
 
+  await assertReplaceableOutput(outputDir); // fail before any download if the target is not ours to replace
   await mkdir(parentDir, { recursive: true });
   if (options.fresh) {
     await rm(checkpointDir, { recursive: true, force: true });
@@ -517,6 +557,7 @@ export async function writeCompendiumSnapshot(
       files,
     };
     await writeFile(join(stagingDir, "manifest.json"), JSON.stringify(manifest), "utf8");
+    await writeFile(join(stagingDir, SNAPSHOT_MARKER), "Written by dndbeyond-mcp compendium:download\n", "utf8");
     await installSnapshot(stagingDir, outputDir);
     try {
       await rm(checkpointDir, { recursive: true, force: true });
