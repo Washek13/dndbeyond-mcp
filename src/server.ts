@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { TtlCache } from "./cache/lru.js";
@@ -69,6 +70,23 @@ import {
   searchRacialTraits,
 } from "./tools/reference.js";
 
+/*
+ * MCP tool annotations (idea and READ_ONLY/MUTATING split from jbeker/dndbeyond-mcp fed2331,
+ * Jeremy Beker; the destructive/open-world values differ, see docs/PORTING-NOTES.md).
+ *
+ * - READ_ONLY: reads from D&D Beyond; it talks to an external service, so openWorldHint
+ *   is true. READ_ONLY_LOCAL is the same without any request (setup_auth only prints help).
+ * - WRITE_ADDITIVE: creates or adds something without overwriting existing state.
+ * - WRITE_OVERWRITE: replaces or removes existing state (HP, slots, currency, choices,
+ *   rests, removals, deletion), so destructiveHint is true.
+ * tests/integration/tool-annotations.test.ts keeps every registered tool annotated and
+ * checks that tools reaching a write endpoint are never marked read-only.
+ */
+const READ_ONLY: ToolAnnotations = { readOnlyHint: true, openWorldHint: true };
+const READ_ONLY_LOCAL: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
+const WRITE_ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+const WRITE_OVERWRITE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
+
 /** Build a D&D Beyond API client with its own cache/circuit-breaker/rate-limiter. */
 export function createDdbClient(): DdbClient {
   const cache = new TtlCache<unknown>(60_000); // 60s TTL
@@ -109,6 +127,7 @@ export async function buildServer(
     "setup_auth",
     "Shows how to configure your D&D Beyond CobaltSession cookie manually (no browser is opened and nothing is saved)",
     {},
+    READ_ONLY_LOCAL,
     async () => setupAuth()
   );
 
@@ -116,6 +135,7 @@ export async function buildServer(
     "check_auth",
     "Check authentication status and verify if your D&D Beyond session is valid",
     {},
+    READ_ONLY,
     async () => checkAuth(client)
   );
 
@@ -134,6 +154,7 @@ export async function buildServer(
         .optional()
         .describe("Detail level: 'summary', 'sheet' (default), or 'full'"),
     },
+    READ_ONLY,
     async (params) =>
       getCharacter(client, {
         characterId: params.characterId,
@@ -146,6 +167,7 @@ export async function buildServer(
     "list_characters",
     "List all characters across all campaigns",
     {},
+    READ_ONLY,
     async () => listCharacters(client)
   );
 
@@ -164,6 +186,7 @@ export async function buildServer(
           "Name to search for (case-insensitive partial match, e.g. 'hunter' finds Hunter's Mark)"
         ),
     },
+    READ_ONLY,
     async (params) =>
       getDefinition(client, {
         characterId: params.characterId,
@@ -186,6 +209,7 @@ export async function buildServer(
         .optional()
         .describe("Set temporary hit points to this value"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updateHp(client, {
         characterId: params.characterId,
@@ -201,6 +225,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       inspiration: z.boolean().describe("true to grant inspiration, false to remove it"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setInspiration(client, {
         characterId: params.characterId,
@@ -216,6 +241,7 @@ export async function buildServer(
       conditionId: z.coerce.number().describe("Condition ID (1-15)"),
       level: z.coerce.number().optional().describe("Exhaustion level (1-6). Only used for Exhaustion (conditionId=" + EXHAUSTION_CONDITION_ID + ")."),
     },
+    WRITE_ADDITIVE,
     async (params) =>
       addCondition(client, {
         characterId: params.characterId,
@@ -231,6 +257,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       conditionId: z.coerce.number().describe("Condition ID (1-15)"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       removeCondition(client, {
         characterId: params.characterId,
@@ -246,6 +273,7 @@ export async function buildServer(
       level: z.coerce.number().describe("Spell slot level (1-9)"),
       used: z.coerce.number().describe("Number of slots used at this level"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updateSpellSlots(client, {
         characterId: params.characterId,
@@ -264,6 +292,7 @@ export async function buildServer(
         .describe("Type of death save: 'success' or 'failure'"),
       count: z.coerce.number().describe("Number of successes or failures (0-3)"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updateDeathSaves(client, {
         characterId: params.characterId,
@@ -283,6 +312,7 @@ export async function buildServer(
       amount: z.coerce.number().optional().describe("Set currency to this exact amount"),
       delta: z.coerce.number().optional().describe("Add (positive) or spend (negative) this many coins"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updateCurrency(client, {
         characterId: params.characterId,
@@ -309,6 +339,7 @@ export async function buildServer(
           "Set exact number of uses expended. If omitted, increments current uses by 1."
         ),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       useAbility(client, {
         characterId: params.characterId,
@@ -324,6 +355,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       used: z.coerce.number().describe("Number of pact magic slots used"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updatePactMagic(client, {
         characterId: params.characterId,
@@ -337,6 +369,7 @@ export async function buildServer(
     {
       characterId: z.coerce.number().describe("The character ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       longRest(client, {
         characterId: params.characterId,
@@ -349,6 +382,7 @@ export async function buildServer(
     {
       characterId: z.coerce.number().describe("The character ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       shortRest(client, {
         characterId: params.characterId,
@@ -366,6 +400,7 @@ export async function buildServer(
         .optional()
         .describe("Cast at this level (for upcasting). Defaults to spell's base level."),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       castSpell(client, {
         characterId: params.characterId,
@@ -384,6 +419,7 @@ export async function buildServer(
       entityRaceId: z.coerce.number().optional().describe("Race entity ID for quick build"),
       entityRaceTypeId: z.coerce.number().optional().describe("Race entity type ID for quick build"),
     },
+    WRITE_ADDITIVE,
     async (params) =>
       createCharacter(client, {
         method: params.method,
@@ -399,6 +435,7 @@ export async function buildServer(
     {
       characterId: z.coerce.number().describe("The character ID to delete"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       deleteCharacter(client, {
         characterId: params.characterId,
@@ -413,6 +450,7 @@ export async function buildServer(
       classId: z.coerce.number().describe("Class ID. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
       level: z.coerce.number().describe("Class level to set"),
     },
+    WRITE_ADDITIVE,
     async (params) =>
       addClass(client, {
         characterId: params.characterId,
@@ -428,6 +466,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       backgroundId: z.coerce.number().describe("Background ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setBackground(client, {
         characterId: params.characterId,
@@ -444,6 +483,7 @@ export async function buildServer(
       choiceKey: z.string().describe("Choice key identifier"),
       choiceValue: z.coerce.number().describe("Selected choice value"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setBackgroundChoice(client, {
         characterId: params.characterId,
@@ -466,6 +506,7 @@ export async function buildServer(
       choiceValue: z.coerce.number().describe("Selected option ID"),
       parentChoiceId: z.coerce.number().optional().describe("Parent choice ID (for nested choices)"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setClassFeatureChoice(client, {
         characterId: params.characterId,
@@ -489,6 +530,7 @@ export async function buildServer(
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
       choiceValue: z.coerce.number().describe("Selected option ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setRaceTraitChoice(client, {
         characterId: params.characterId,
@@ -509,6 +551,7 @@ export async function buildServer(
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
       choiceValue: z.coerce.number().describe("Selected option ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setFeatChoice(client, {
         characterId: params.characterId,
@@ -525,6 +568,7 @@ export async function buildServer(
     {
       characterId: z.coerce.number().describe("The character ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       resolveChoices(client, {
         characterId: params.characterId,
@@ -539,6 +583,7 @@ export async function buildServer(
       entityRaceId: z.coerce.number().describe("Race entity ID"),
       entityRaceTypeId: z.coerce.number().describe("Race entity type ID"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setSpecies(client, {
         characterId: params.characterId,
@@ -556,6 +601,7 @@ export async function buildServer(
       type: z.coerce.number().describe("Score type (1=standard array, 2=rolled, 3=point buy)"),
       value: z.coerce.number().describe("The ability score value"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setAbilityScore(client, {
         characterId: params.characterId,
@@ -572,6 +618,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       name: z.string().describe("The new character name"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updateCharacterName(client, {
         characterId: params.characterId,
@@ -588,6 +635,7 @@ export async function buildServer(
       classMappingId: z.coerce.number().describe("The character's class mapping ID (classes[].id)"),
       level: z.coerce.number().describe("The level to set (1-20)"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setClassLevel(client, {
         characterId: params.characterId,
@@ -604,6 +652,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       abilityScoreType: z.coerce.number().describe("1 = Standard Array, 2 = Rolled, 3 = Point Buy"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setAbilityScoreType(client, {
         characterId: params.characterId,
@@ -618,6 +667,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       startingEquipmentType: z.coerce.number().describe("Starting equipment type (1 = Normal, 3 = Equipment)"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setStartingEquipmentType(client, {
         characterId: params.characterId,
@@ -636,6 +686,7 @@ export async function buildServer(
         quantity: z.coerce.number().describe("Quantity to add"),
       })).describe("Array of items to add"),
     },
+    WRITE_ADDITIVE,
     async (params) =>
       addInventoryItems(client, {
         characterId: params.characterId,
@@ -650,6 +701,7 @@ export async function buildServer(
       characterId: z.coerce.number().describe("The character ID"),
       amount: z.coerce.number().describe("Gold amount to set"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       setGold(client, {
         characterId: params.characterId,
@@ -665,6 +717,7 @@ export async function buildServer(
       field: z.string().describe("Description field name (e.g., 'alignment', 'backstory', 'hair')"),
       value: z.union([z.string(), z.coerce.number()]).describe("Value to set (string for text fields, number for alignment/lifestyle IDs)"),
     },
+    WRITE_OVERWRITE,
     async (params) =>
       updateDescription(client, {
         characterId: params.characterId,
@@ -678,6 +731,7 @@ export async function buildServer(
     "list_campaigns",
     "List all active campaigns with DM and player count",
     {},
+    READ_ONLY,
     async () => listCampaigns(client)
   );
 
@@ -687,6 +741,7 @@ export async function buildServer(
     {
       campaignId: z.coerce.number().describe("The campaign ID"),
     },
+    READ_ONLY,
     async (params) =>
       getCampaignCharacters(client, {
         campaignId: params.campaignId,
@@ -726,6 +781,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchSpells(client, {
         name: params.name,
@@ -746,6 +802,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getSpell(client, { spellName: params.spellName, edition: params.edition, campaignId: params.campaignId })
   );
@@ -776,6 +833,7 @@ export async function buildServer(
         .optional()
         .describe("Rules edition to prefer: 2024 (current) or 2014 (legacy). Collapses cross-edition duplicates."),
     },
+    READ_ONLY,
     async (params) =>
       searchMonsters(client, {
         name: params.name,
@@ -799,6 +857,7 @@ export async function buildServer(
         .optional()
         .describe("Rules edition to prefer: 2024 (current) or 2014 (legacy). Selects the matching variant when both exist."),
     },
+    READ_ONLY,
     async (params) =>
       getMonster(client, {
         monsterName: params.monsterName,
@@ -827,6 +886,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchItems(client, {
         name: params.name,
@@ -847,6 +907,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getItem(client, {
         itemName: params.itemName,
@@ -861,6 +922,7 @@ export async function buildServer(
     {
       nameFilter: z.string().optional().describe("Filter to source names containing this text (partial match, case-insensitive) — the full unfiltered list can be very large."),
     },
+    READ_ONLY,
     async (params) => listSources(client, params.nameFilter),
   );
 
@@ -874,6 +936,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchFeats(client, {
         name: params.name,
@@ -891,6 +954,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getFeat(client, {
         featName: params.featName,
@@ -912,6 +976,7 @@ export async function buildServer(
         .optional()
         .describe("Rules edition: 2024 (current) or 2014 (legacy). Defaults to 2024 (current)."),
     },
+    READ_ONLY,
     async (params) =>
       getCondition(client, {
         conditionName: params.conditionName,
@@ -928,6 +993,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchClasses(client, {
         className: params.className,
@@ -944,6 +1010,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getClass(client, {
         className: params.className,
@@ -964,6 +1031,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchSubclasses(client, {
         name: params.name,
@@ -982,6 +1050,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getSubclass(client, {
         subclassName: params.subclassName,
@@ -1000,6 +1069,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchRaces(client, {
         name: params.name,
@@ -1016,6 +1086,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getRace(client, {
         raceName: params.raceName,
@@ -1033,6 +1104,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchBackgrounds(client, {
         name: params.name,
@@ -1049,6 +1121,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       getBackground(client, {
         backgroundName: params.backgroundName,
@@ -1068,6 +1141,7 @@ export async function buildServer(
       edition: editionParam,
       campaignId: campaignIdParam,
     },
+    READ_ONLY,
     async (params) =>
       searchClassFeatures(client, {
         name: params.name,
@@ -1087,6 +1161,7 @@ export async function buildServer(
       raceName: z.string().optional().describe("Race name to filter by (e.g., 'Elf', 'Dwarf')"),
       edition: editionParam,
     },
+    READ_ONLY,
     async (params) =>
       searchRacialTraits(client, {
         name: params.name,
