@@ -144,7 +144,7 @@ export async function buildServer(
     "get_character",
     "Get character details by ID or name. Use 'detail' to control output: 'summary' (basic stats), 'sheet' (comprehensive with saves/skills/features, default), or 'full' (sheet + all definitions expanded, ~15-30KB).",
     {
-      characterId: z.coerce.number().optional().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().optional().describe("The character ID"),
       characterName: z
         .string()
         .optional()
@@ -175,7 +175,7 @@ export async function buildServer(
     "get_definition",
     "Look up a specific feat, spell, class feature, racial trait, or item by name (partial match) *as granted to one character* — requires characterId or characterName, and only finds things that character actually has. For a character-independent compendium lookup (works without any character existing), use get_spell, get_feat, get_item, get_background, get_race, get_class, or get_subclass instead.",
     {
-      characterId: z.coerce.number().optional().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().optional().describe("The character ID"),
       characterName: z
         .string()
         .optional()
@@ -200,7 +200,7 @@ export async function buildServer(
     "update_hp",
     "Update a character's hit points (positive = heal, negative = damage). Optionally set temporary HP.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       hpChange: z
         .coerce.number()
         .describe("HP change (positive for healing, negative for damage)"),
@@ -222,7 +222,7 @@ export async function buildServer(
     "set_inspiration",
     "Grant or remove inspiration on a character",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       inspiration: z.boolean().describe("true to grant inspiration, false to remove it"),
     },
     WRITE_OVERWRITE,
@@ -237,9 +237,9 @@ export async function buildServer(
     "add_condition",
     `Apply a condition to a character. Condition IDs: ${describeConditionIds()} (Exhaustion takes a level 1-6)`,
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      conditionId: z.coerce.number().describe("Condition ID (1-15)"),
-      level: z.coerce.number().optional().describe("Exhaustion level (1-6). Only used for Exhaustion (conditionId=" + EXHAUSTION_CONDITION_ID + ")."),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      conditionId: z.coerce.number().int().min(1).max(15).describe("Condition ID (1-15)"),
+      level: z.coerce.number().int().min(1).max(6).optional().describe("Exhaustion level (1-6). Only used for Exhaustion (conditionId=" + EXHAUSTION_CONDITION_ID + ")."),
     },
     WRITE_ADDITIVE,
     async (params) =>
@@ -254,8 +254,8 @@ export async function buildServer(
     "remove_condition",
     `Remove a condition from a character. Condition IDs: ${describeConditionIds()}`,
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      conditionId: z.coerce.number().describe("Condition ID (1-15)"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      conditionId: z.coerce.number().int().min(1).max(15).describe("Condition ID (1-15)"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -269,9 +269,9 @@ export async function buildServer(
     "update_spell_slots",
     "Update used spell slots for a specific spell level",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      level: z.coerce.number().describe("Spell slot level (1-9)"),
-      used: z.coerce.number().describe("Number of slots used at this level"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      level: z.coerce.number().int().min(1).max(9).describe("Spell slot level (1-9)"),
+      used: z.coerce.number().int().min(0).max(99).describe("Number of slots used at this level"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -286,11 +286,11 @@ export async function buildServer(
     "update_death_saves",
     "Update death saving throw successes or failures",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       type: z
         .enum(["success", "failure"])
         .describe("Type of death save: 'success' or 'failure'"),
-      count: z.coerce.number().describe("Number of successes or failures (0-3)"),
+      count: z.coerce.number().int().min(0).max(3).describe("Number of successes or failures (0-3)"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -305,12 +305,12 @@ export async function buildServer(
     "update_currency",
     "Update a character's currency. Use 'delta' to add/spend (e.g., delta: 50 to add, delta: -10 to spend) or 'amount' to set an absolute value.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       currency: z
         .enum(["cp", "sp", "ep", "gp", "pp"])
         .describe("Currency type: cp, sp, ep, gp, or pp"),
-      amount: z.coerce.number().optional().describe("Set currency to this exact amount"),
-      delta: z.coerce.number().optional().describe("Add (positive) or spend (negative) this many coins"),
+      amount: z.coerce.number().int().min(0).max(1_000_000_000).optional().describe("Set currency to this exact amount"),
+      delta: z.coerce.number().int().min(-1_000_000_000).max(1_000_000_000).optional().describe("Add (positive) or spend (negative) this many coins"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -326,7 +326,7 @@ export async function buildServer(
     "use_ability",
     "Update uses of a limited-use ability (e.g., Favored Enemy, Dreadful Strike, Ki Points). Increments by 1 if 'uses' is not specified, or set exact count with 'uses'. Set uses to 0 to reset.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       abilityName: z
         .string()
         .describe(
@@ -352,8 +352,8 @@ export async function buildServer(
     "update_pact_magic",
     "Update used pact magic slots for a Warlock",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      used: z.coerce.number().describe("Number of pact magic slots used"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      used: z.coerce.number().int().min(0).max(99).describe("Number of pact magic slots used"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -367,7 +367,7 @@ export async function buildServer(
     "long_rest",
     "Perform a long rest: restores HP, spell slots, pact magic, limited-use abilities, hit dice, and death saves (server-side)",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -380,7 +380,7 @@ export async function buildServer(
     "short_rest",
     "Perform a short rest: resets pact magic, short-rest abilities, and handles hit dice (server-side)",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -393,7 +393,7 @@ export async function buildServer(
     "cast_spell",
     "Cast a spell and automatically decrement the appropriate spell slot or pact magic slot. Supports upcasting.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       spellName: z.string().describe("Name of the spell to cast"),
       level: z
         .coerce.number()
@@ -415,9 +415,9 @@ export async function buildServer(
     "Create a new D&D Beyond character. Standard build creates a blank character. Quick build creates one with a class and species pre-selected.",
     {
       method: z.enum(["standard", "quick"]).describe("Build method: 'standard' (blank) or 'quick' (pre-configured)"),
-      classId: z.coerce.number().optional().describe("Class ID for quick build. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
-      entityRaceId: z.coerce.number().optional().describe("Race entity ID for quick build"),
-      entityRaceTypeId: z.coerce.number().optional().describe("Race entity type ID for quick build"),
+      classId: z.coerce.number().int().positive().optional().describe("Class ID for quick build. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
+      entityRaceId: z.coerce.number().int().positive().optional().describe("Race entity ID for quick build"),
+      entityRaceTypeId: z.coerce.number().int().positive().optional().describe("Race entity type ID for quick build"),
     },
     WRITE_ADDITIVE,
     async (params) =>
@@ -433,7 +433,7 @@ export async function buildServer(
     "delete_character",
     "Permanently delete a character from D&D Beyond",
     {
-      characterId: z.coerce.number().describe("The character ID to delete"),
+      characterId: z.coerce.number().int().positive().describe("The character ID to delete"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -446,9 +446,9 @@ export async function buildServer(
     "add_class",
     "Add a class to a character at a specified level",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      classId: z.coerce.number().describe("Class ID. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
-      level: z.coerce.number().describe("Class level to set"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      classId: z.coerce.number().int().positive().describe("Class ID. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
+      level: z.coerce.number().int().min(1).max(20).describe("Class level to set"),
     },
     WRITE_ADDITIVE,
     async (params) =>
@@ -463,8 +463,8 @@ export async function buildServer(
     "set_background",
     "Set a character's background",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      backgroundId: z.coerce.number().describe("Background ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      backgroundId: z.coerce.number().int().positive().describe("Background ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -478,10 +478,10 @@ export async function buildServer(
     "set_background_choice",
     "Configure a background proficiency or equipment choice",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      type: z.coerce.number().describe("Choice type"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      type: z.coerce.number().int().describe("Choice type"),
       choiceKey: z.string().describe("Choice key identifier"),
-      choiceValue: z.coerce.number().describe("Selected choice value"),
+      choiceValue: z.coerce.number().int().describe("Selected choice value"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -497,14 +497,14 @@ export async function buildServer(
     "set_class_feature_choice",
     "Resolve a class feature choice (e.g., warlock invocation, fighting style). Get choice data from the character's choices.class array.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      classId: z.coerce.number().describe("The class definition ID"),
-      classFeatureId: z.coerce.number().describe("The class feature component ID"),
-      classMappingId: z.coerce.number().describe("The character's class mapping ID"),
-      type: z.coerce.number().describe("Choice type from the choice object"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      classId: z.coerce.number().int().positive().describe("The class definition ID"),
+      classFeatureId: z.coerce.number().int().positive().describe("The class feature component ID"),
+      classMappingId: z.coerce.number().int().positive().describe("The character's class mapping ID"),
+      type: z.coerce.number().int().describe("Choice type from the choice object"),
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
-      choiceValue: z.coerce.number().describe("Selected option ID"),
-      parentChoiceId: z.coerce.number().optional().describe("Parent choice ID (for nested choices)"),
+      choiceValue: z.coerce.number().int().describe("Selected option ID"),
+      parentChoiceId: z.coerce.number().int().positive().optional().describe("Parent choice ID (for nested choices)"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -524,11 +524,11 @@ export async function buildServer(
     "set_race_trait_choice",
     "Resolve a race/species trait choice (e.g., giant ancestry, ability score increase, language). Get choice data from the character's choices.race array.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      racialTraitId: z.coerce.number().describe("The racial trait component ID"),
-      type: z.coerce.number().describe("Choice type from the choice object"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      racialTraitId: z.coerce.number().int().positive().describe("The racial trait component ID"),
+      type: z.coerce.number().int().describe("Choice type from the choice object"),
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
-      choiceValue: z.coerce.number().describe("Selected option ID"),
+      choiceValue: z.coerce.number().int().describe("Selected option ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -545,11 +545,11 @@ export async function buildServer(
     "set_feat_choice",
     "Resolve a feat choice (e.g., ability score increase option on an origin feat). Get choice data from the character's choices.feat array.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      featId: z.coerce.number().describe("The feat component ID"),
-      type: z.coerce.number().describe("Choice type from the choice object"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      featId: z.coerce.number().int().positive().describe("The feat component ID"),
+      type: z.coerce.number().int().describe("Choice type from the choice object"),
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
-      choiceValue: z.coerce.number().describe("Selected option ID"),
+      choiceValue: z.coerce.number().int().describe("Selected option ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -566,7 +566,7 @@ export async function buildServer(
     "resolve_choices",
     "Auto-resolve all unresolved builder choices on a character by picking the first available option for each. Handles cascading choices (resolving one may unlock more). Use after create_character to make the character builder-complete.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -579,9 +579,9 @@ export async function buildServer(
     "set_species",
     "Set a character's species (race)",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      entityRaceId: z.coerce.number().describe("Race entity ID"),
-      entityRaceTypeId: z.coerce.number().describe("Race entity type ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      entityRaceId: z.coerce.number().int().positive().describe("Race entity ID"),
+      entityRaceTypeId: z.coerce.number().int().positive().describe("Race entity type ID"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -596,10 +596,10 @@ export async function buildServer(
     "set_ability_score",
     "Set an ability score value for a character. statId: 1=STR, 2=DEX, 3=CON, 4=INT, 5=WIS, 6=CHA. type: 1=standard array, 2=rolled, 3=point buy.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      statId: z.coerce.number().describe("Ability stat ID (1=STR, 2=DEX, 3=CON, 4=INT, 5=WIS, 6=CHA)"),
-      type: z.coerce.number().describe("Score type (1=standard array, 2=rolled, 3=point buy)"),
-      value: z.coerce.number().describe("The ability score value"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      statId: z.coerce.number().int().min(1).max(6).describe("Ability stat ID (1=STR, 2=DEX, 3=CON, 4=INT, 5=WIS, 6=CHA)"),
+      type: z.coerce.number().int().describe("Score type (1=standard array, 2=rolled, 3=point buy)"),
+      value: z.coerce.number().int().min(1).max(30).describe("The ability score value"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -615,7 +615,7 @@ export async function buildServer(
     "update_character_name",
     "Set or change a character's name",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       name: z.string().describe("The new character name"),
     },
     WRITE_OVERWRITE,
@@ -630,10 +630,10 @@ export async function buildServer(
     "set_class_level",
     "Set a character's class level. Requires the classMappingId (from the character's classes array, the 'id' field on each class entry).",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      classId: z.coerce.number().describe("The class definition ID"),
-      classMappingId: z.coerce.number().describe("The character's class mapping ID (classes[].id)"),
-      level: z.coerce.number().describe("The level to set (1-20)"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      classId: z.coerce.number().int().positive().describe("The class definition ID"),
+      classMappingId: z.coerce.number().int().positive().describe("The character's class mapping ID (classes[].id)"),
+      level: z.coerce.number().int().min(1).max(20).describe("The level to set (1-20)"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -649,8 +649,8 @@ export async function buildServer(
     "set_ability_score_type",
     "Set the ability score generation method for a character. Must be set before assigning ability scores on standard-build characters.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      abilityScoreType: z.coerce.number().describe("1 = Standard Array, 2 = Rolled, 3 = Point Buy"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      abilityScoreType: z.coerce.number().int().min(1).max(3).describe("1 = Standard Array, 2 = Rolled, 3 = Point Buy"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -664,8 +664,8 @@ export async function buildServer(
     "set_starting_equipment_type",
     "Set the starting equipment type for a character during creation",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      startingEquipmentType: z.coerce.number().describe("Starting equipment type (1 = Normal, 3 = Equipment)"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      startingEquipmentType: z.coerce.number().int().min(1).max(3).describe("Starting equipment type (1 = Normal, 3 = Equipment)"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -679,11 +679,11 @@ export async function buildServer(
     "add_inventory_items",
     "Add items to a character's inventory. Item entity types: 1782728300 = weapon, 2103445194 = gear/equipment.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       equipment: z.array(z.object({
-        entityId: z.coerce.number().describe("Item entity ID"),
-        entityTypeId: z.coerce.number().describe("Item entity type ID (1782728300=weapon, 2103445194=gear)"),
-        quantity: z.coerce.number().describe("Quantity to add"),
+        entityId: z.coerce.number().int().positive().describe("Item entity ID"),
+        entityTypeId: z.coerce.number().int().positive().describe("Item entity type ID (1782728300=weapon, 2103445194=gear)"),
+        quantity: z.coerce.number().int().min(1).max(10_000).describe("Quantity to add"),
       })).describe("Array of items to add"),
     },
     WRITE_ADDITIVE,
@@ -698,8 +698,8 @@ export async function buildServer(
     "set_gold",
     "Set the gold amount on a character (used during character creation for starting gold)",
     {
-      characterId: z.coerce.number().describe("The character ID"),
-      amount: z.coerce.number().describe("Gold amount to set"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
+      amount: z.coerce.number().int().min(0).max(1_000_000_000).describe("Gold amount to set"),
     },
     WRITE_OVERWRITE,
     async (params) =>
@@ -713,7 +713,7 @@ export async function buildServer(
     "update_description",
     "Update a character description field. Fields: alignment (alignmentId number), lifestyle (lifestyleId number), faith, hair, skin, eyes, height, weight, age, gender, personalityTraits, ideals, bonds, flaws, backstory, otherNotes, allies, organizations, enemies.",
     {
-      characterId: z.coerce.number().describe("The character ID"),
+      characterId: z.coerce.number().int().positive().describe("The character ID"),
       field: z.string().describe("Description field name (e.g., 'alignment', 'backstory', 'hair')"),
       value: z.union([z.string(), z.coerce.number()]).describe("Value to set (string for text fields, number for alignment/lifestyle IDs)"),
     },
@@ -739,7 +739,7 @@ export async function buildServer(
     "get_campaign_characters",
     "Get the party roster for a specific campaign",
     {
-      campaignId: z.coerce.number().describe("The campaign ID"),
+      campaignId: z.coerce.number().int().positive().describe("The campaign ID"),
     },
     READ_ONLY,
     async (params) =>
@@ -771,7 +771,7 @@ export async function buildServer(
     "Search the full spell compendium by name, level, school, concentration, or ritual",
     {
       name: z.string().optional().describe("Spell name (partial match)"),
-      level: z.coerce.number().optional().describe("Spell level (0-9, 0=cantrip)"),
+      level: z.coerce.number().int().min(0).max(9).optional().describe("Spell level (0-9, 0=cantrip)"),
       school: z
         .string()
         .optional()
@@ -813,7 +813,7 @@ export async function buildServer(
     "Search for monsters by name, CR, type, or size. Supports pagination and homebrew. Note: CR/type/size filters search the first 200 alphabetical monsters. For best results, combine filters with a name search term.",
     {
       name: z.string().optional().describe("Monster name (partial match)"),
-      cr: z.coerce.number().optional().describe("Challenge Rating"),
+      cr: z.coerce.number().min(0).max(30).optional().describe("Challenge Rating"),
       type: z
         .string()
         .optional()
@@ -822,7 +822,7 @@ export async function buildServer(
         .string()
         .optional()
         .describe("Size (tiny, small, medium, large, huge, gargantuan)"),
-      page: z.coerce.number().optional().describe("Page number (default: 1, 20 results per page)"),
+      page: z.coerce.number().int().min(1).max(10_000).optional().describe("Page number (default: 1, 20 results per page)"),
       showHomebrew: z.boolean().optional().describe("Include homebrew monsters"),
       source: z
         .string()
@@ -882,7 +882,7 @@ export async function buildServer(
         .optional()
         .describe("Item type (weapon, armor, potion, ring, etc.)"),
       source: z.string().optional().describe("Source book name (e.g., 'Dungeon Master\\'s Guide')"),
-      page: z.coerce.number().optional().describe("Page number (default: 1, 30 results per page)"),
+      page: z.coerce.number().int().min(1).max(10_000).optional().describe("Page number (default: 1, 30 results per page)"),
       edition: editionParam,
       campaignId: campaignIdParam,
     },
@@ -1137,7 +1137,7 @@ export async function buildServer(
     {
       name: z.string().optional().describe("Feature name (partial match)"),
       className: z.string().optional().describe("Class name to filter by (e.g., 'Fighter', 'Wizard'). Omitting this searches every class and is slower on a cold cache."),
-      level: z.coerce.number().optional().describe("Class level requirement"),
+      level: z.coerce.number().int().min(1).max(20).optional().describe("Class level requirement"),
       edition: editionParam,
       campaignId: campaignIdParam,
     },
