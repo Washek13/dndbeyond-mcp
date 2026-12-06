@@ -105,7 +105,7 @@ export async function buildServer(
   // Register auth tools
   server.tool(
     "setup_auth",
-    "Opens a browser to authenticate with D&D Beyond and save your CobaltSession cookie",
+    "Shows how to configure your D&D Beyond CobaltSession cookie manually (no browser is opened and nothing is saved)",
     {},
     async () => setupAuth()
   );

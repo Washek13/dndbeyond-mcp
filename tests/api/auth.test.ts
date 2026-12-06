@@ -1,162 +1,241 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import {
   getCobaltSession,
-  saveCobaltSession,
+  getAllCookies,
+  getConfigLocation,
+  getConfigStatus,
   buildAuthHeaders,
   isAuthenticated,
+  getCobaltToken,
+  clearCobaltTokenCache,
+  missingCookieError,
+  redactSecrets,
+  CobaltExchangeError,
 } from "../../src/api/auth.js";
 
 vi.mock("node:fs/promises");
 
 const mockReadFile = vi.mocked(readFile);
-const mockWriteFile = vi.mocked(writeFile);
-const mockMkdir = vi.mocked(mkdir);
+const mockStat = vi.mocked(stat);
+
+const SECRET = "SUPER-SECRET-COOKIE-VALUE-123";
+const DEFAULT_PATH = join(homedir(), ".dndbeyond-mcp", "config.json");
+
+function config(extra: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    cobaltSession: SECRET,
+    cookies: [{ name: "CobaltSession", value: SECRET }],
+    ...extra,
+  });
+}
 
 describe("auth", () => {
+  const savedEnv = { ...process.env };
+
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env.DNDBEYOND_CONFIG_FILE;
+    delete process.env.MCP_CONFIG_FILE;
+    clearCobaltTokenCache();
+    mockStat.mockResolvedValue({ mode: 0o100600 } as never);
   });
 
   afterEach(() => {
+    process.env = { ...savedEnv };
     vi.restoreAllMocks();
   });
 
+  describe("config location", () => {
+    it("defaults to ~/.dndbeyond-mcp/config.json", () => {
+      expect(getConfigLocation()).toEqual({ path: DEFAULT_PATH, source: "default" });
+    });
+
+    it("honours DNDBEYOND_CONFIG_FILE before MCP_CONFIG_FILE", () => {
+      process.env.DNDBEYOND_CONFIG_FILE = "/a/config.json";
+      process.env.MCP_CONFIG_FILE = "/b/config.json";
+      expect(getConfigLocation()).toEqual({ path: "/a/config.json", source: "DNDBEYOND_CONFIG_FILE" });
+    });
+
+    it("honours MCP_CONFIG_FILE", () => {
+      process.env.MCP_CONFIG_FILE = "/b/config.json";
+      expect(getConfigLocation()).toEqual({ path: "/b/config.json", source: "MCP_CONFIG_FILE" });
+    });
+  });
+
   describe("getCobaltSession", () => {
-    it("shouldReturnNullWhenNoConfigFileExists", async () => {
+    it("returns null when no config file exists", async () => {
       mockReadFile.mockRejectedValue(new Error("ENOENT: no such file or directory"));
-
-      const result = await getCobaltSession();
-
-      expect(result).toBeNull();
+      expect(await getCobaltSession()).toBeNull();
     });
 
-    it("shouldReturnSessionWhenConfigFileExists", async () => {
-      const mockConfig = JSON.stringify({
-        cobaltSession: "test-session-123",
-        savedAt: "2026-02-13T10:00:00.000Z",
-      });
-      mockReadFile.mockResolvedValue(mockConfig);
-
-      const result = await getCobaltSession();
-
-      expect(result).toBe("test-session-123");
-      expect(mockReadFile).toHaveBeenCalledWith(
-        join(homedir(), ".dndbeyond-mcp", "config.json"),
-        "utf-8"
-      );
+    it("returns the session and reads from the default path", async () => {
+      mockReadFile.mockResolvedValue(config());
+      expect(await getCobaltSession()).toBe(SECRET);
+      expect(mockReadFile).toHaveBeenCalledWith(DEFAULT_PATH, "utf-8");
     });
 
-    it("shouldReturnNullWhenConfigFileIsInvalid", async () => {
+    it("returns null for invalid JSON", async () => {
       mockReadFile.mockResolvedValue("invalid json");
-
-      const result = await getCobaltSession();
-
-      expect(result).toBeNull();
+      expect(await getCobaltSession()).toBeNull();
     });
 
-    it("shouldReturnNullWhenCobaltSessionIsEmpty", async () => {
-      const mockConfig = JSON.stringify({
-        cobaltSession: "",
-        savedAt: "2026-02-13T10:00:00.000Z",
-      });
-      mockReadFile.mockResolvedValue(mockConfig);
-
-      const result = await getCobaltSession();
-
-      expect(result).toBeNull();
+    it("returns null when cobaltSession is empty", async () => {
+      mockReadFile.mockResolvedValue(JSON.stringify({ cobaltSession: "" }));
+      expect(await getCobaltSession()).toBeNull();
     });
   });
 
-  describe("saveCobaltSession", () => {
-    it("shouldCreateDirectoryAndSaveConfig", async () => {
-      const testCookie = "my-cobalt-session-456";
-      mockMkdir.mockResolvedValue(undefined);
-      mockWriteFile.mockResolvedValue(undefined);
-
-      await saveCobaltSession(testCookie);
-
-      expect(mockMkdir).toHaveBeenCalledWith(
-        join(homedir(), ".dndbeyond-mcp"),
-        { recursive: true }
-      );
-      expect(mockWriteFile).toHaveBeenCalledWith(
-        join(homedir(), ".dndbeyond-mcp", "config.json"),
-        expect.stringContaining("my-cobalt-session-456"),
-        "utf-8"
-      );
+  describe("getAllCookies", () => {
+    it("returns the cookies array", async () => {
+      mockReadFile.mockResolvedValue(config());
+      expect(await getAllCookies()).toEqual([{ name: "CobaltSession", value: SECRET }]);
     });
 
-    it("shouldSaveConfigWithCorrectStructure", async () => {
-      const testCookie = "session-789";
-      mockMkdir.mockResolvedValue(undefined);
-      mockWriteFile.mockResolvedValue(undefined);
+    it("falls back to cobaltSession when there is no cookies array", async () => {
+      mockReadFile.mockResolvedValue(JSON.stringify({ cobaltSession: SECRET }));
+      expect(await getAllCookies()).toEqual([{ name: "CobaltSession", value: SECRET }]);
+    });
 
-      await saveCobaltSession(testCookie);
-
-      const writeCall = mockWriteFile.mock.calls[0];
-      const savedContent = writeCall[1] as string;
-      const savedConfig = JSON.parse(savedContent);
-
-      expect(savedConfig.cobaltSession).toBe("session-789");
-      expect(savedConfig.savedAt).toBeDefined();
-      expect(new Date(savedConfig.savedAt).toString()).not.toBe("Invalid Date");
+    it("returns [] when the file is missing", async () => {
+      mockReadFile.mockRejectedValue(new Error("ENOENT"));
+      expect(await getAllCookies()).toEqual([]);
     });
   });
 
-  describe("buildAuthHeaders", () => {
-    it("shouldReturnCorrectHeaders", () => {
-      const headers = buildAuthHeaders("test-session-abc");
-
-      expect(headers).toEqual({
-        Cookie: "CobaltSession=test-session-abc",
+  describe("buildAuthHeaders / isAuthenticated", () => {
+    it("builds cookie headers", () => {
+      expect(buildAuthHeaders("abc")).toEqual({
+        Cookie: "CobaltSession=abc",
         Accept: "application/json",
         "Content-Type": "application/json",
       });
     });
 
-    it("shouldIncludeAllRequiredHeaderFields", () => {
-      const headers = buildAuthHeaders("any-session");
-
-      expect(headers).toHaveProperty("Cookie");
-      expect(headers).toHaveProperty("Accept");
-      expect(headers).toHaveProperty("Content-Type");
+    it("isAuthenticated is false without a session and true with one", async () => {
+      mockReadFile.mockRejectedValue(new Error("ENOENT"));
+      expect(await isAuthenticated()).toBe(false);
+      mockReadFile.mockResolvedValue(config());
+      expect(await isAuthenticated()).toBe(true);
     });
   });
 
-  describe("isAuthenticated", () => {
-    it("shouldReturnFalseWhenNoSession", async () => {
+  describe("permission check", () => {
+    it("warns on stderr (not stdout) when the file is group/world readable, without leaking content", async () => {
+      process.env.DNDBEYOND_CONFIG_FILE = "/perm-test-1/config.json";
+      mockReadFile.mockResolvedValue(config());
+      mockStat.mockResolvedValue({ mode: 0o100644 } as never);
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      await getCobaltSession();
+
+      expect(err).toHaveBeenCalledTimes(1);
+      const msg = String(err.mock.calls[0][0]);
+      expect(msg).toContain("/perm-test-1/config.json");
+      expect(msg).toContain("644");
+      expect(msg).not.toContain(SECRET);
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    it("does not warn when the file is 0600", async () => {
+      process.env.DNDBEYOND_CONFIG_FILE = "/perm-test-2/config.json";
+      mockReadFile.mockResolvedValue(config());
+      mockStat.mockResolvedValue({ mode: 0o100600 } as never);
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      await getCobaltSession();
+      expect(err).not.toHaveBeenCalled();
+    });
+
+    it("reports insecure permissions in getConfigStatus without exposing the cookie", async () => {
+      process.env.DNDBEYOND_CONFIG_FILE = "/perm-test-3/config.json";
+      mockReadFile.mockResolvedValue(config());
+      mockStat.mockResolvedValue({ mode: 0o100660 } as never);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const status = await getConfigStatus();
+      expect(status).toEqual({
+        path: "/perm-test-3/config.json",
+        source: "DNDBEYOND_CONFIG_FILE",
+        hasCookie: true,
+        insecurePermissions: true,
+      });
+      expect(JSON.stringify(status)).not.toContain(SECRET);
+    });
+  });
+
+  describe("cookie never leaks", () => {
+    const originalFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it("keeps the cookie out of the error when the exchange returns 401", async () => {
+      mockReadFile.mockResolvedValue(config());
+      global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401 }) as unknown as typeof fetch;
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      const error = await getCobaltToken(true).catch((e) => e);
+
+      expect(error).toBeInstanceOf(CobaltExchangeError);
+      expect((error as CobaltExchangeError).status).toBe(401);
+      expect(String(error.message)).not.toContain(SECRET);
+      expect(String(error.stack)).not.toContain(SECRET);
+      expect(JSON.stringify([err.mock.calls, log.mock.calls])).not.toContain(SECRET);
+    });
+
+    it("scrubs the cookie from a network error that happens to echo it", async () => {
+      mockReadFile.mockResolvedValue(config());
+      global.fetch = vi
+        .fn()
+        .mockRejectedValue(new Error(`socket hang up (Cookie: CobaltSession=${SECRET})`)) as unknown as typeof fetch;
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const error = await getCobaltToken(true).catch((e) => e);
+
+      expect(error).toBeInstanceOf(CobaltExchangeError);
+      expect(String(error.message)).not.toContain(SECRET);
+      expect(String(error.message)).toContain("[REDACTED]");
+      expect(JSON.stringify(err.mock.calls)).not.toContain(SECRET);
+    });
+
+    it("keeps the cookie out of the missing-cookie error", () => {
+      expect(missingCookieError().message).not.toContain(SECRET);
+    });
+
+    it("redactSecrets removes every occurrence and ignores empty secrets", () => {
+      expect(redactSecrets(`a ${SECRET} b ${SECRET}`, [SECRET, ""])).toBe("a [REDACTED] b [REDACTED]");
+    });
+  });
+
+  describe("getCobaltToken", () => {
+    const originalFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it("exchanges the cookie against auth-service.dndbeyond.com and caches the token", async () => {
+      mockReadFile.mockResolvedValue(config());
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ token: "bearer-1", ttl: 300 }),
+      });
+      global.fetch = mockFetch as unknown as typeof fetch;
+
+      expect(await getCobaltToken()).toBe("bearer-1");
+      expect(await getCobaltToken()).toBe("bearer-1");
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][0]).toBe("https://auth-service.dndbeyond.com/v1/cobalt-token");
+
+      await getCobaltToken(true);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("throws the missing-cookie error when no cookie is configured", async () => {
       mockReadFile.mockRejectedValue(new Error("ENOENT"));
-
-      const result = await isAuthenticated();
-
-      expect(result).toBe(false);
-    });
-
-    it("shouldReturnTrueWhenSessionExists", async () => {
-      const mockConfig = JSON.stringify({
-        cobaltSession: "valid-session",
-        savedAt: "2026-02-13T10:00:00.000Z",
-      });
-      mockReadFile.mockResolvedValue(mockConfig);
-
-      const result = await isAuthenticated();
-
-      expect(result).toBe(true);
-    });
-
-    it("shouldReturnFalseWhenSessionIsEmpty", async () => {
-      const mockConfig = JSON.stringify({
-        cobaltSession: "",
-        savedAt: "2026-02-13T10:00:00.000Z",
-      });
-      mockReadFile.mockResolvedValue(mockConfig);
-
-      const result = await isAuthenticated();
-
-      expect(result).toBe(false);
+      await expect(getCobaltToken()).rejects.toThrow(/No D&D Beyond cookie found/);
     });
   });
 });

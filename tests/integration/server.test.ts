@@ -180,8 +180,11 @@ describe("MCP Server Integration", () => {
   });
 
   it("should execute check_auth tool with mocked API", async () => {
-    // Mock the global fetch to avoid actual HTTP calls
+    // Mock the global fetch to avoid actual HTTP calls, and point the config at a
+    // nonexistent file so the test never reads a real cookie from the user's home.
     const originalFetch = global.fetch;
+    const originalConfigFile = process.env.DNDBEYOND_CONFIG_FILE;
+    process.env.DNDBEYOND_CONFIG_FILE = "/nonexistent/dndbeyond-mcp-test/config.json";
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ success: true }),
@@ -201,6 +204,8 @@ describe("MCP Server Integration", () => {
       expect(response.content[0]).toHaveProperty("text");
     } finally {
       global.fetch = originalFetch;
+      if (originalConfigFile === undefined) delete process.env.DNDBEYOND_CONFIG_FILE;
+      else process.env.DNDBEYOND_CONFIG_FILE = originalConfigFile;
     }
   });
 
