@@ -13,7 +13,7 @@ A TypeScript MCP (Model Context Protocol) server for D&D Beyond. Gives Claude (a
 - **Reference Lookups** — Search and retrieve spells, monsters, magic items, feats, conditions, classes, subclasses, species/races, backgrounds, class features, and racial traits — **edition-aware** (2014/2024) across all of them, so you can compare rules between editions or pin a lookup to a specific ruleset
 - **Compendium Snapshots** — Download resumable, structured JSON snapshots of D&D Beyond reference data for offline/resilient access
 - **Workflow Prompts** — Session prep, encounter building, level-up guidance, spell recommendations
-- **Browser-Based Auth** — Playwright-powered login flow (no manual cookie extraction)
+- **Manual cookie auth** — no browser automation; you supply the `CobaltSession` cookie in a local config file
 
 ## Installation
 
@@ -22,22 +22,21 @@ This fork is **not published to npm**, so `npx dndbeyond-mcp` will not work. Bui
 ```bash
 git clone https://github.com/dmjohnston89/dndbeyond-mcp
 cd dndbeyond-mcp
-git checkout v0.7.0
 npm ci
 npm run build
 ```
 
-The built server entrypoint is `build/src/index.js`.
+The built server entrypoint is `dist/index.js`. The server speaks MCP over stdio only; it opens no network listener.
 
 ## Setup
 
-Before using the server, authenticate with D&D Beyond:
+This server does not open a browser or write cookies. Create `~/.dndbeyond-mcp/config.json` yourself (override the location with `DNDBEYOND_CONFIG_FILE` or `MCP_CONFIG_FILE`):
 
-```bash
-npm run setup
+```json
+{"cobaltSession":"<COOKIE>","cookies":[{"name":"CobaltSession","value":"<COOKIE>"}]}
 ```
 
-This opens a browser window where you log into D&D Beyond normally. The server captures your session cookie automatically and saves it to `~/.dndbeyond-mcp/config.json`.
+The `CobaltSession` value comes from your own browser's cookies for dndbeyond.com. Restrict the file with `chmod 600` (the server warns on stderr if it is group/world readable), then run the `check_auth` tool to verify the session. The server only ever contacts `dndbeyond.com` and its subdomains over https, and never follows redirects.
 
 ## Download a Compendium Snapshot
 
@@ -74,7 +73,7 @@ Add this to your Claude Desktop configuration file, pointing at the built entryp
   "mcpServers": {
     "dndbeyond": {
       "command": "node",
-      "args": ["/abs/path/to/dndbeyond-mcp/build/src/index.js"]
+      "args": ["/abs/path/to/dndbeyond-mcp/dist/index.js"]
     }
   }
 }
@@ -118,7 +117,7 @@ Most of these tools (spells, items, feats, classes, subclasses, races, backgroun
 - `list_sources` — Source book IDs/names from D&D Beyond config
 
 ### Utility
-- `setup_auth` — Re-run login flow
+- `setup_auth` — Show manual cookie setup instructions (no browser, nothing is saved)
 - `check_auth` — Verify the session is live (performs a real cobalt-token liveness probe against D&D Beyond, not just a config-file existence check)
 
 ## Resources
@@ -171,7 +170,7 @@ Released as annotated tags (dndtools pins one by tag):
 
 ## Security
 
-This server stores your D&D Beyond session cookie locally at `~/.dndbeyond-mcp/config.json`. The cookie provides full access to your D&D Beyond account. Never share this file. The server only communicates with `dndbeyond.com` domains.
+This server reads your D&D Beyond session cookie from `~/.dndbeyond-mcp/config.json` (you create it; the server never writes it) and never logs it. The cookie provides full access to your D&D Beyond account. Never share this file. The server only communicates with `dndbeyond.com` domains.
 
 ## License
 
