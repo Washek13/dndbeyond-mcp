@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { updateHp, updateSpellSlots, updateDeathSaves, updateCurrency, useAbility } from "../../src/tools/character.js";
 import type { DdbClient } from "../../src/api/client.js";
+import { HttpError } from "../../src/resilience/index.js";
 import type { DdbCharacter } from "../../src/types/character.js";
 
 const mockCharacter: DdbCharacter = {
@@ -87,6 +88,36 @@ const mockCharacterWithActions: DdbCharacter = {
   },
 };
 
+// Full-caster slot table (index = class level) for a mock Wizard
+const WIZARD_SLOTS: number[][] = Array.from({ length: 21 }, () => [0, 0, 0, 0, 0, 0, 0, 0, 0]);
+WIZARD_SLOTS[5] = [4, 3, 2, 0, 0, 0, 0, 0, 0];
+
+const mockWizard: DdbCharacter = {
+  ...mockCharacter,
+  name: "Test Wizard",
+  classes: [
+    {
+      id: 1,
+      definition: {
+        id: 8,
+        name: "Wizard",
+        canCastSpells: true,
+        spellRules: { multiClassSpellSlotDivisor: 1, multiClassSpellSlotRounding: 1, levelSpellSlots: WIZARD_SLOTS },
+      },
+      subclassDefinition: null,
+      level: 5,
+      isStartingClass: true,
+      classFeatures: [],
+    },
+  ],
+  // DDB reports available: 0; the totals come from the class rules
+  spellSlots: [
+    { level: 1, used: 1, available: 0 },
+    { level: 2, used: 0, available: 0 },
+    { level: 3, used: 0, available: 0 },
+  ],
+} as unknown as DdbCharacter;
+
 describe("updateHp", () => {
   let mockClient: DdbClient;
 
@@ -106,7 +137,7 @@ describe("updateHp", () => {
 
     expect(mockClient.put).toHaveBeenCalledWith(
       expect.stringContaining("/character/v5/life/hp/damage-taken"),
-      { characterId: 123, removedHitPoints: 0 },
+      { characterId: 123, removedHitPoints: 0, temporaryHitPoints: 0 },
       ["character:123"]
     );
     expect(result.content[0].text).toContain("Healed Test Character for 10 HP");
@@ -120,7 +151,7 @@ describe("updateHp", () => {
 
     expect(mockClient.put).toHaveBeenCalledWith(
       expect.stringContaining("/character/v5/life/hp/damage-taken"),
-      { characterId: 123, removedHitPoints: 15 },
+      { characterId: 123, removedHitPoints: 15, temporaryHitPoints: 0 },
       ["character:123"]
     );
     expect(result.content[0].text).toContain("Damaged Test Character for 5 HP");
@@ -134,7 +165,7 @@ describe("updateHp", () => {
 
     expect(mockClient.put).toHaveBeenCalledWith(
       expect.anything(),
-      { characterId: 123, removedHitPoints: 45 },
+      { characterId: 123, removedHitPoints: 45, temporaryHitPoints: 0 },
       expect.anything()
     );
   });
@@ -145,6 +176,7 @@ describe("updateSpellSlots", () => {
 
   beforeEach(() => {
     mockClient = {
+      get: vi.fn().mockResolvedValue(mockWizard),
       put: vi.fn().mockResolvedValue({}),
     } as unknown as DdbClient;
   });
@@ -157,11 +189,33 @@ describe("updateSpellSlots", () => {
     });
 
     expect(mockClient.put).toHaveBeenCalledWith(
-      expect.stringContaining("/character/v5/character/123/spell/slots"),
-      { level: 3, used: 2 },
+      "https://character-service.dndbeyond.com/character/v5/spell/slots",
+      { characterId: 123, level3: 2 },
       ["character:123"]
     );
-    expect(result.content[0].text).toContain("Updated level 3 spell slots to 2 used");
+    expect(result.content[0].text).toContain("Updated level 3 spell slots to 2/2 used");
+  });
+
+  it("should reject a level the character has no slots for", async () => {
+    const result = await updateSpellSlots(mockClient, { characterId: 123, level: 4, used: 1 });
+
+    expect(mockClient.put).not.toHaveBeenCalled();
+    expect(result.content[0].text).toContain("has no level 4 spell slots");
+  });
+
+  it("should reject using more slots than available", async () => {
+    const result = await updateSpellSlots(mockClient, { characterId: 123, level: 1, used: 5 });
+
+    expect(mockClient.put).not.toHaveBeenCalled();
+    expect(result.content[0].text).toContain("only has 4 level 1 spell slots");
+  });
+
+  it("should report a 404 from DDB without throwing", async () => {
+    vi.mocked(mockClient.put).mockRejectedValue(new HttpError("Not Found", 404));
+    const result = await updateSpellSlots(mockClient, { characterId: 123, level: 1, used: 1 });
+
+    expect(result.content[0].text).toContain("returned 404");
+    expect(result.content[0].text).toContain("no update was applied");
   });
 
   it("should reject invalid spell level below 1", async () => {
@@ -203,38 +257,56 @@ describe("updateDeathSaves", () => {
 
   beforeEach(() => {
     mockClient = {
+      get: vi.fn().mockResolvedValue({
+        ...mockCharacter,
+        deathSaves: { failCount: 1, successCount: 2, isStabilized: false },
+      }),
       put: vi.fn().mockResolvedValue({}),
     } as unknown as DdbClient;
   });
 
-  it("should update success death saves", async () => {
+  it("should update successes and keep current failures", async () => {
     const result = await updateDeathSaves(mockClient, {
       characterId: 123,
       type: "success",
+      count: 3,
+    });
+
+    expect(mockClient.put).toHaveBeenCalledWith(
+      "https://character-service.dndbeyond.com/character/v5/life/death-saves",
+      { characterId: 123, successCount: 3, failCount: 1 },
+      ["character:123"]
+    );
+    expect(result.content[0].text).toContain("Updated death saves: 3 successes, 1 failure");
+  });
+
+  it("should update failures and keep current successes", async () => {
+    const result = await updateDeathSaves(mockClient, {
+      characterId: 123,
+      type: "failure",
       count: 2,
     });
 
     expect(mockClient.put).toHaveBeenCalledWith(
-      expect.stringContaining("/character/v5/character/123/life/death-saves"),
-      { successCount: 2 },
+      "https://character-service.dndbeyond.com/character/v5/life/death-saves",
+      { characterId: 123, successCount: 2, failCount: 2 },
       ["character:123"]
     );
-    expect(result.content[0].text).toContain("Updated death saves: 2 successes");
+    expect(result.content[0].text).toContain("2 failures");
   });
 
-  it("should update failure death saves", async () => {
-    const result = await updateDeathSaves(mockClient, {
-      characterId: 123,
-      type: "failure",
-      count: 1,
+  it("should treat null counts from DDB as 0", async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      ...mockCharacter,
+      deathSaves: { failCount: null, successCount: null, isStabilized: false },
     });
+    await updateDeathSaves(mockClient, { characterId: 123, type: "success", count: 1 });
 
     expect(mockClient.put).toHaveBeenCalledWith(
-      expect.stringContaining("/character/v5/character/123/life/death-saves"),
-      { failCount: 1 },
+      expect.anything(),
+      { characterId: 123, successCount: 1, failCount: 0 },
       ["character:123"]
     );
-    expect(result.content[0].text).toContain("Updated death saves: 1 failure");
   });
 
   it("should reject invalid type", async () => {
@@ -276,6 +348,7 @@ describe("updateCurrency", () => {
 
   beforeEach(() => {
     mockClient = {
+      get: vi.fn().mockResolvedValue(mockCharacter),
       put: vi.fn().mockResolvedValue({}),
     } as unknown as DdbClient;
   });
@@ -288,17 +361,32 @@ describe("updateCurrency", () => {
     });
 
     expect(mockClient.put).toHaveBeenCalledWith(
-      expect.stringContaining("/character/v5/character/123/inventory/currency"),
-      { gp: 150 },
+      "https://character-service.dndbeyond.com/character/v5/inventory/currency/gold",
+      { characterId: 123, amount: 150 },
       ["character:123"]
     );
     expect(result.content[0].text).toContain("Set GP to 150");
   });
 
-  it("should update all currency types", async () => {
-    const currencies = ["cp", "sp", "ep", "gp", "pp"] as const;
+  it("should apply a delta to the current amount", async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      ...mockCharacter,
+      currencies: { cp: 1, sp: 2, ep: 3, gp: 100, pp: 5 },
+    });
+    const result = await updateCurrency(mockClient, { characterId: 123, currency: "sp", delta: -5 });
 
-    for (const currency of currencies) {
+    expect(mockClient.put).toHaveBeenCalledWith(
+      "https://character-service.dndbeyond.com/character/v5/inventory/currency/silver",
+      { characterId: 123, amount: 0 },
+      ["character:123"]
+    );
+    expect(result.content[0].text).toContain("Spent 5 SP (2 → 0)");
+  });
+
+  it("should update all currency types", async () => {
+    const currencies = { cp: "copper", sp: "silver", ep: "electrum", gp: "gold", pp: "platinum" } as const;
+
+    for (const [currency, path] of Object.entries(currencies) as Array<[keyof typeof currencies, string]>) {
       await updateCurrency(mockClient, {
         characterId: 123,
         currency,
@@ -306,8 +394,8 @@ describe("updateCurrency", () => {
       });
 
       expect(mockClient.put).toHaveBeenCalledWith(
-        expect.anything(),
-        { [currency]: 10 },
+        `https://character-service.dndbeyond.com/character/v5/inventory/currency/${path}`,
+        { characterId: 123, amount: 10 },
         ["character:123"]
       );
     }
@@ -404,7 +492,7 @@ describe("updateHp with temporary HP", () => {
     expect(result.content[0].text).toContain("(10 temp HP)");
   });
 
-  it("should not include temporaryHitPoints when tempHp is undefined", async () => {
+  it("should keep the current temporaryHitPoints when tempHp is undefined (DDB requires the field)", async () => {
     await updateHp(mockClient, {
       characterId: 123,
       hpChange: 5,
@@ -412,7 +500,7 @@ describe("updateHp with temporary HP", () => {
 
     expect(mockClient.put).toHaveBeenCalledWith(
       expect.stringContaining("/character/v5/life/hp/damage-taken"),
-      { characterId: 123, removedHitPoints: 5 },
+      { characterId: 123, removedHitPoints: 5, temporaryHitPoints: 0 },
       ["character:123"]
     );
   });

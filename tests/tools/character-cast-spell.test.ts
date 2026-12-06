@@ -111,6 +111,59 @@ describe("castSpell — classSpells prepared filtering", () => {
 
     expect(text).toContain("Cast Fireball at level 3");
     expect(client.put).toHaveBeenCalledTimes(1);
+    expect(client.put).toHaveBeenCalledWith(
+      "https://character-service.dndbeyond.com/character/v5/spell/slots",
+      { characterId: 123, level3: 1 },
+      ["character:123"]
+    );
+  });
+
+  it("refuses to cast at a level the character has no slots for, and does not write", async () => {
+    const character: DdbCharacter = {
+      ...baseCharacter,
+      classSpells: [{ characterClassId: 1, spells: [fireballEntry(true)] }],
+      spellSlots: [{ level: 1, used: 0, available: 4 }],
+    };
+    const client = {
+      get: vi.fn().mockResolvedValue(character),
+      put: vi.fn(),
+    } as unknown as DdbClient;
+
+    const result = await castSpell(client, { characterId: 123, spellName: "Fireball" });
+
+    expect(result.content[0].text).toContain("has no level 3 spell slots");
+    expect(client.put).not.toHaveBeenCalled();
+  });
+
+  it("casts with a pact slot and writes the level<N> body", async () => {
+    const character: DdbCharacter = {
+      ...baseCharacter,
+      classes: [
+        {
+          id: 1,
+          definition: { id: 9, name: "Warlock", spellPrepareType: null },
+          subclassDefinition: null,
+          level: 5,
+          isStartingClass: true,
+          classFeatures: [],
+        },
+      ] as unknown as DdbCharacter["classes"],
+      classSpells: [{ characterClassId: 1, spells: [fireballEntry(false)] }],
+      pactMagic: { level: 3, used: 0, available: 2 },
+    };
+    const client = {
+      get: vi.fn().mockResolvedValue(character),
+      put: vi.fn().mockResolvedValue(undefined),
+    } as unknown as DdbClient;
+
+    const result = await castSpell(client, { characterId: 123, spellName: "Fireball" });
+
+    expect(result.content[0].text).toContain("using pact magic (level 3). Pact slots: 1/2 used");
+    expect(client.put).toHaveBeenCalledWith(
+      "https://character-service.dndbeyond.com/character/v5/spell/pact-magic",
+      { characterId: 123, level3: 1 },
+      ["character:123"]
+    );
   });
 });
 

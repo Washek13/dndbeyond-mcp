@@ -15,11 +15,13 @@ export const ENDPOINTS = {
       short: (characterId: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/short?characterId=${characterId}`,
       long: (characterId: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/long?characterId=${characterId}`,
     },
-    // Deprecated v5 endpoints (return 404, kept for reference)
-    updateSpellSlots: (id: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/${id}/spell/slots`,
-    updateDeathSaves: (id: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/${id}/life/death-saves`,
-    updateCurrency: (id: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/${id}/inventory/currency`,
-    updatePactMagic: (id: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/${id}/spell/pact-magic`,
+    // Write endpoints that replaced the old /character/{id}/... paths (those return 404).
+    // characterId travels in the body. Slot and pact writes take `level<N>: used`
+    // (spell/slots silently ignores { level, used }; verified live by AlbanT on a Druid,
+    // pact-magic uses the same shape but is not verified live). Death saves need both counts.
+    updateSpellSlots: () => `${DDB_CHARACTER_SERVICE}/character/v5/spell/slots`,
+    updatePactMagic: () => `${DDB_CHARACTER_SERVICE}/character/v5/spell/pact-magic`,
+    updateDeathSaves: () => `${DDB_CHARACTER_SERVICE}/character/v5/life/death-saves`,
     builder: {
       standardBuild: () => `${DDB_CHARACTER_SERVICE}/character/v5/builder/standard-build`,
       quickBuild: () => `${DDB_CHARACTER_SERVICE}/character/v5/builder/quick-build`,
@@ -45,6 +47,13 @@ export const ENDPOINTS = {
     inventory: {
       addItems: () => `${DDB_CHARACTER_SERVICE}/character/v5/inventory/item`,
       setGold: () => `${DDB_CHARACTER_SERVICE}/character/v5/inventory/currency/gold`,
+      // One endpoint per coin, body { characterId, amount }: the same shape as setGold.
+      // Per grahamethompson's docs/api; AlbanT instead PUTs all five coins to
+      // inventory/currency (not adopted, see docs/PORTING-NOTES.md). Not verified live.
+      setCurrency: (currency: "cp" | "sp" | "ep" | "gp" | "pp") => {
+        const names = { cp: "copper", sp: "silver", ep: "electrum", gp: "gold", pp: "platinum" } as const;
+        return `${DDB_CHARACTER_SERVICE}/character/v5/inventory/currency/${names[currency]}`;
+      },
       setStartingType: () => `${DDB_CHARACTER_SERVICE}/character/v5/inventory/starting-type`,
     },
     delete: () => `${DDB_CHARACTER_SERVICE}/character/v5/character`,

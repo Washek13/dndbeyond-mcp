@@ -1129,14 +1129,13 @@ export async function updateHp(
     )
   );
 
-  const putBody: { characterId: number; removedHitPoints: number; temporaryHitPoints?: number } = {
+  // DDB rejects the request (400 "Missing required field: temporaryHitPoints") when the
+  // field is omitted, so always send it: the new value if given, else the current one.
+  const putBody = {
     characterId: params.characterId,
     removedHitPoints: newRemovedHp,
+    temporaryHitPoints: params.tempHp ?? character.temporaryHitPoints ?? 0,
   };
-
-  if (params.tempHp !== undefined) {
-    putBody.temporaryHitPoints = params.tempHp;
-  }
 
   await client.put(
     ENDPOINTS.character.updateHp(),
@@ -1240,6 +1239,18 @@ export async function removeCondition(
   return { content: [{ type: "text", text: `Removed ${name} from character ${params.characterId}.` }] };
 }
 
+/** Message returned when a gameplay write endpoint answers 404. */
+function endpointUnavailable(what: string, characterId: number): ToolResult {
+  return {
+    content: [
+      {
+        type: "text",
+        text: `D&D Beyond returned 404 for the current ${what} endpoint. The API contract may have changed again; no update was applied to character ${characterId}.`,
+      },
+    ],
+  };
+}
+
 interface UpdateSpellSlotsParams {
   characterId: number;
   level: number;
@@ -1273,9 +1284,28 @@ export async function updateSpellSlots(
   }
 
   try {
+    const character = await client.get<DdbCharacter>(
+      ENDPOINTS.character.get(params.characterId),
+      `character:${params.characterId}`,
+      60_000
+    );
+    const slot = computeSpellSlots(character).spellSlots.find((s) => s.level === params.level);
+    if (!slot) {
+      return {
+        content: [{ type: "text", text: `${character.name} has no level ${params.level} spell slots.` }],
+      };
+    }
+    if (params.used > slot.available) {
+      return {
+        content: [
+          { type: "text", text: `${character.name} only has ${slot.available} level ${params.level} spell slots.` },
+        ],
+      };
+    }
+
     await client.put(
-      ENDPOINTS.character.updateSpellSlots(params.characterId),
-      { level: params.level, used: params.used },
+      ENDPOINTS.character.updateSpellSlots(),
+      { characterId: params.characterId, [`level${params.level}`]: params.used },
       [`character:${params.characterId}`]
     );
 
@@ -1283,20 +1313,13 @@ export async function updateSpellSlots(
       content: [
         {
           type: "text",
-          text: `Updated level ${params.level} spell slots to ${params.used} used.`,
+          text: `Updated level ${params.level} spell slots to ${params.used}/${slot.available} used.`,
         },
       ],
     };
   } catch (error) {
     if (error instanceof HttpError && error.statusCode === 404) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `⚠️  Spell slot updates are temporarily unavailable.\n\nD&D Beyond has deprecated the v5 character write API endpoints. This feature cannot be used until D&D Beyond provides replacement endpoints.\n\nCharacter ID: ${params.characterId}\nRead operations still work normally.`,
-          },
-        ],
-      };
+      return endpointUnavailable("spell-slot", params.characterId);
     }
     throw error;
   }
@@ -1334,36 +1357,33 @@ export async function updateDeathSaves(
     };
   }
 
-  const body =
-    params.type === "success"
-      ? { successCount: params.count }
-      : { failCount: params.count };
-
   try {
-    await client.put(
-      ENDPOINTS.character.updateDeathSaves(params.characterId),
-      body,
-      [`character:${params.characterId}`]
+    const character = await client.get<DdbCharacter>(
+      ENDPOINTS.character.get(params.characterId),
+      `character:${params.characterId}`,
+      60_000
     );
+
+    // DDB requires both counts; keep the one that isn't being changed.
+    const body = {
+      characterId: params.characterId,
+      successCount: params.type === "success" ? params.count : (character.deathSaves?.successCount ?? 0),
+      failCount: params.type === "failure" ? params.count : (character.deathSaves?.failCount ?? 0),
+    };
+
+    await client.put(ENDPOINTS.character.updateDeathSaves(), body, [`character:${params.characterId}`]);
 
     return {
       content: [
         {
           type: "text",
-          text: `Updated death saves: ${params.count} ${params.type}${params.count === 1 ? StringUtils.EMPTY : "es"}.`,
+          text: `Updated death saves: ${body.successCount} success${body.successCount === 1 ? StringUtils.EMPTY : "es"}, ${body.failCount} failure${body.failCount === 1 ? StringUtils.EMPTY : "s"}.`,
         },
       ],
     };
   } catch (error) {
     if (error instanceof HttpError && error.statusCode === 404) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `⚠️  Death save updates are temporarily unavailable.\n\nD&D Beyond has deprecated the v5 character write API endpoints. This feature cannot be used until D&D Beyond provides replacement endpoints.\n\nCharacter ID: ${params.characterId}\nRead operations still work normally.`,
-          },
-        ],
-      };
+      return endpointUnavailable("death-save", params.characterId);
     }
     throw error;
   }
@@ -1408,7 +1428,7 @@ export async function updateCurrency(
       `character:${params.characterId}`,
       60_000
     );
-    const current = character.currencies[params.currency];
+    const current = character.currencies?.[params.currency] ?? 0;
     finalAmount = Math.max(0, current + params.delta);
 
     if (params.delta > 0) {
@@ -1423,8 +1443,8 @@ export async function updateCurrency(
 
   try {
     await client.put(
-      ENDPOINTS.character.updateCurrency(params.characterId),
-      { [params.currency]: finalAmount },
+      ENDPOINTS.character.inventory.setCurrency(params.currency),
+      { characterId: params.characterId, amount: finalAmount },
       [`character:${params.characterId}`]
     );
 
@@ -1433,14 +1453,7 @@ export async function updateCurrency(
     };
   } catch (error) {
     if (error instanceof HttpError && error.statusCode === 404) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `⚠️  Currency updates are temporarily unavailable.\n\nD&D Beyond has deprecated the v5 character write API endpoints. This feature cannot be used until D&D Beyond provides replacement endpoints.\n\nCharacter ID: ${params.characterId}\nRead operations still work normally.`,
-          },
-        ],
-      };
+      return endpointUnavailable("currency", params.characterId);
     }
     throw error;
   }
@@ -1481,9 +1494,26 @@ export async function updatePactMagic(
   }
 
   try {
+    const character = await client.get<DdbCharacter>(
+      ENDPOINTS.character.get(params.characterId),
+      `character:${params.characterId}`,
+      60_000
+    );
+    const pact = computeSpellSlots(character).pactMagic;
+    if (!pact) {
+      return {
+        content: [{ type: "text", text: `${character.name} has no pact magic slots.` }],
+      };
+    }
+    if (params.used > pact.available) {
+      return {
+        content: [{ type: "text", text: `${character.name} only has ${pact.available} pact magic slots.` }],
+      };
+    }
+
     await client.put(
-      ENDPOINTS.character.updatePactMagic(params.characterId),
-      { used: params.used },
+      ENDPOINTS.character.updatePactMagic(),
+      { characterId: params.characterId, [`level${pact.level}`]: params.used },
       [`character:${params.characterId}`]
     );
 
@@ -1491,20 +1521,13 @@ export async function updatePactMagic(
       content: [
         {
           type: "text",
-          text: `Updated pact magic slots to ${params.used} used.`,
+          text: `Updated pact magic slots (level ${pact.level}) to ${params.used}/${pact.available} used.`,
         },
       ],
     };
   } catch (error) {
     if (error instanceof HttpError && error.statusCode === 404) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `⚠️  Pact magic updates are temporarily unavailable.\n\nD&D Beyond has deprecated the v5 character write API endpoints. This feature cannot be used until D&D Beyond provides replacement endpoints.\n\nCharacter ID: ${params.characterId}\nRead operations still work normally.`,
-          },
-        ],
-      };
+      return endpointUnavailable("pact-magic", params.characterId);
     }
     throw error;
   }
@@ -1631,33 +1654,32 @@ export async function castSpell(
       };
     }
 
-    // Determine if warlock using pact magic
-    const isWarlock = character.classes.some(cls => cls.definition.name === "Warlock");
-    const hasPactMagic = character.pactMagic && character.pactMagic.available > 0;
+    const slots = computeSpellSlots(character);
+    const pact = slots.pactMagic;
 
-    if (isWarlock && hasPactMagic && spellLevel <= character.pactMagic!.level) {
-      // Use pact magic slot
-      const newUsed = character.pactMagic!.used + 1;
-      if (newUsed > character.pactMagic!.available) {
+    // Warlocks cast with pact slots when the spell fits their pact slot level
+    if (pact && spellLevel <= pact.level) {
+      const newUsed = pact.used + 1;
+      if (newUsed > pact.available) {
         return {
-          content: [{ type: "text", text: `No pact magic slots remaining (${character.pactMagic!.used}/${character.pactMagic!.available} used).` }],
+          content: [{ type: "text", text: `No pact magic slots remaining (${pact.used}/${pact.available} used).` }],
         };
       }
       await client.put(
-        ENDPOINTS.character.updatePactMagic(params.characterId),
-        { used: newUsed },
+        ENDPOINTS.character.updatePactMagic(),
+        { characterId: params.characterId, [`level${pact.level}`]: newUsed },
         [`character:${params.characterId}`]
       );
       return {
         content: [{
           type: "text",
-          text: `Cast ${spell.definition.name} using pact magic (level ${character.pactMagic!.level}). Pact slots: ${newUsed}/${character.pactMagic!.available} used.`,
+          text: `Cast ${spell.definition.name} using pact magic (level ${pact.level}). Pact slots: ${newUsed}/${pact.available} used.`,
         }],
       };
     }
 
     // Use regular spell slot
-    const slotData = character.spellSlots?.find(s => s.level === spellLevel);
+    const slotData = slots.spellSlots.find((s) => s.level === spellLevel);
     if (slotData) {
       const newUsed = slotData.used + 1;
       if (newUsed > slotData.available) {
@@ -1666,8 +1688,8 @@ export async function castSpell(
         };
       }
       await client.put(
-        ENDPOINTS.character.updateSpellSlots(params.characterId),
-        { level: spellLevel, used: newUsed },
+        ENDPOINTS.character.updateSpellSlots(),
+        { characterId: params.characterId, [`level${spellLevel}`]: newUsed },
         [`character:${params.characterId}`]
       );
       return {
@@ -1678,28 +1700,16 @@ export async function castSpell(
       };
     }
 
-    // No slot data available — just update the slot count
-    await client.put(
-      ENDPOINTS.character.updateSpellSlots(params.characterId),
-      { level: spellLevel, used: 1 },
-      [`character:${params.characterId}`]
-    );
+    // No slot of this level: writing a guessed slot count would corrupt the sheet.
     return {
       content: [{
         type: "text",
-        text: `Cast ${spell.definition.name} at level ${spellLevel}. Updated level ${spellLevel} spell slot usage.`,
+        text: `${character.name} has no level ${spellLevel} spell slots available to cast ${spell.definition.name}.`,
       }],
     };
   } catch (error) {
     if (error instanceof HttpError && error.statusCode === 404) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `⚠️  Spell casting operations are temporarily unavailable.\n\nD&D Beyond has deprecated the v5 character write API endpoints. This feature cannot be used until D&D Beyond provides replacement endpoints.\n\nCharacter ID: ${params.characterId}\nRead operations still work normally.`,
-          },
-        ],
-      };
+      return endpointUnavailable("spell-slot", params.characterId);
     }
     throw error;
   }
