@@ -145,8 +145,22 @@ describe("MCP tool annotations", () => {
     for (const name of ["update_hp", "remove_condition", "delete_character", "long_rest", "set_gold", "update_currency"]) {
       expect(byName.get(name)?.destructiveHint, name).toBe(true);
     }
-    for (const name of ["add_condition", "add_inventory_items", "create_character", "add_class"]) {
+    for (const name of ["add_inventory_items", "create_character"]) {
       expect(byName.get(name)?.destructiveHint, name).toBe(false);
+    }
+    // add_condition can overwrite an Exhaustion level, add_class changes level/HP/features.
+    for (const name of ["add_condition", "add_class"]) {
+      expect(byName.get(name)?.destructiveHint, name).toBe(true);
+    }
+  });
+
+  it("marks absolute setters idempotent and relative or additive writes not idempotent", () => {
+    const byName = new Map(tools.map((t) => [t.name, t.annotations]));
+    for (const name of ["set_gold", "set_inspiration", "update_spell_slots", "update_description", "add_condition", "remove_condition"]) {
+      expect(byName.get(name)?.idempotentHint, name).toBe(true);
+    }
+    for (const name of ["update_hp", "update_currency", "use_ability", "cast_spell", "add_class", "add_inventory_items", "create_character"]) {
+      expect(byName.get(name)?.idempotentHint, name).not.toBe(true);
     }
   });
 

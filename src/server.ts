@@ -79,6 +79,9 @@ import {
  * - WRITE_ADDITIVE: creates or adds something without overwriting existing state.
  * - WRITE_OVERWRITE: replaces or removes existing state (HP, slots, currency, choices,
  *   rests, removals, deletion), so destructiveHint is true.
+ * - WRITE_IDEMPOTENT: WRITE_OVERWRITE for absolute setters that give the same result when
+ *   repeated. add_condition (re-adding Exhaustion at another level overwrites the level) and
+ *   add_class (changes level, HP, features; not repeatable) are marked destructive.
  * tests/integration/tool-annotations.test.ts keeps every registered tool annotated and
  * checks that tools reaching a write endpoint are never marked read-only.
  */
@@ -86,6 +89,13 @@ const READ_ONLY: ToolAnnotations = { readOnlyHint: true, openWorldHint: true };
 const READ_ONLY_LOCAL: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
 const WRITE_ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 const WRITE_OVERWRITE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
+/** Absolute setters: repeating the same call leaves the sheet in the same state. */
+const WRITE_IDEMPOTENT: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: true,
+};
 
 /** Build a D&D Beyond API client with its own cache/circuit-breaker/rate-limiter. */
 export function createDdbClient(): DdbClient {
@@ -225,7 +235,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       inspiration: z.boolean().describe("true to grant inspiration, false to remove it"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setInspiration(client, {
         characterId: params.characterId,
@@ -241,7 +251,7 @@ export async function buildServer(
       conditionId: z.coerce.number().int().min(1).max(15).describe("Condition ID (1-15)"),
       level: z.coerce.number().int().min(1).max(6).optional().describe("Exhaustion level (1-6). Only used for Exhaustion (conditionId=" + EXHAUSTION_CONDITION_ID + ")."),
     },
-    WRITE_ADDITIVE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       addCondition(client, {
         characterId: params.characterId,
@@ -257,7 +267,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       conditionId: z.coerce.number().int().min(1).max(15).describe("Condition ID (1-15)"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       removeCondition(client, {
         characterId: params.characterId,
@@ -273,7 +283,7 @@ export async function buildServer(
       level: z.coerce.number().int().min(1).max(9).describe("Spell slot level (1-9)"),
       used: z.coerce.number().int().min(0).max(99).describe("Number of slots used at this level"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       updateSpellSlots(client, {
         characterId: params.characterId,
@@ -292,7 +302,7 @@ export async function buildServer(
         .describe("Type of death save: 'success' or 'failure'"),
       count: z.coerce.number().int().min(0).max(3).describe("Number of successes or failures (0-3)"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       updateDeathSaves(client, {
         characterId: params.characterId,
@@ -355,7 +365,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       used: z.coerce.number().int().min(0).max(99).describe("Number of pact magic slots used"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       updatePactMagic(client, {
         characterId: params.characterId,
@@ -450,7 +460,7 @@ export async function buildServer(
       classId: z.coerce.number().int().positive().describe("Class ID. Use search_classes to find IDs. 2024 PHB: 2190875=Barbarian, 2190876=Bard, 2190877=Cleric, 2190878=Druid, 2190879=Fighter, 2190880=Monk, 2190881=Paladin, 2190882=Ranger, 2190883=Rogue, 2190884=Sorcerer, 2190885=Warlock, 2190886=Wizard"),
       level: z.coerce.number().int().min(1).max(20).describe("Class level to set"),
     },
-    WRITE_ADDITIVE,
+    WRITE_OVERWRITE,
     async (params) =>
       addClass(client, {
         characterId: params.characterId,
@@ -466,7 +476,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       backgroundId: z.coerce.number().int().positive().describe("Background ID"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setBackground(client, {
         characterId: params.characterId,
@@ -483,7 +493,7 @@ export async function buildServer(
       choiceKey: z.string().describe("Choice key identifier"),
       choiceValue: z.coerce.number().int().describe("Selected choice value"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setBackgroundChoice(client, {
         characterId: params.characterId,
@@ -506,7 +516,7 @@ export async function buildServer(
       choiceValue: z.coerce.number().int().describe("Selected option ID"),
       parentChoiceId: z.coerce.number().int().positive().optional().describe("Parent choice ID (for nested choices)"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setClassFeatureChoice(client, {
         characterId: params.characterId,
@@ -530,7 +540,7 @@ export async function buildServer(
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
       choiceValue: z.coerce.number().int().describe("Selected option ID"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setRaceTraitChoice(client, {
         characterId: params.characterId,
@@ -551,7 +561,7 @@ export async function buildServer(
       choiceKey: z.string().describe("Choice key identifier from the choice object"),
       choiceValue: z.coerce.number().int().describe("Selected option ID"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setFeatChoice(client, {
         characterId: params.characterId,
@@ -583,7 +593,7 @@ export async function buildServer(
       entityRaceId: z.coerce.number().int().positive().describe("Race entity ID"),
       entityRaceTypeId: z.coerce.number().int().positive().describe("Race entity type ID"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setSpecies(client, {
         characterId: params.characterId,
@@ -601,7 +611,7 @@ export async function buildServer(
       type: z.coerce.number().int().describe("Score type (1=standard array, 2=rolled, 3=point buy)"),
       value: z.coerce.number().int().min(1).max(30).describe("The ability score value"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setAbilityScore(client, {
         characterId: params.characterId,
@@ -618,7 +628,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       name: z.string().describe("The new character name"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       updateCharacterName(client, {
         characterId: params.characterId,
@@ -635,7 +645,7 @@ export async function buildServer(
       classMappingId: z.coerce.number().int().positive().describe("The character's class mapping ID (classes[].id)"),
       level: z.coerce.number().int().min(1).max(20).describe("The level to set (1-20)"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setClassLevel(client, {
         characterId: params.characterId,
@@ -652,7 +662,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       abilityScoreType: z.coerce.number().int().min(1).max(3).describe("1 = Standard Array, 2 = Rolled, 3 = Point Buy"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setAbilityScoreType(client, {
         characterId: params.characterId,
@@ -667,7 +677,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       startingEquipmentType: z.coerce.number().int().min(1).max(3).describe("Starting equipment type (1 = Normal, 3 = Equipment)"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setStartingEquipmentType(client, {
         characterId: params.characterId,
@@ -701,7 +711,7 @@ export async function buildServer(
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       amount: z.coerce.number().int().min(0).max(1_000_000_000).describe("Gold amount to set"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       setGold(client, {
         characterId: params.characterId,
@@ -717,7 +727,7 @@ export async function buildServer(
       field: z.string().describe("Description field name (e.g., 'alignment', 'backstory', 'hair')"),
       value: z.union([z.string(), z.coerce.number()]).describe("Value to set (string for text fields, number for alignment/lifestyle IDs)"),
     },
-    WRITE_OVERWRITE,
+    WRITE_IDEMPOTENT,
     async (params) =>
       updateDescription(client, {
         characterId: params.characterId,
