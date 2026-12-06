@@ -1,177 +1,173 @@
-# dndbeyond-mcp
+# dndbeyond-mcp (konsolidovaný fork)
 
-A TypeScript MCP (Model Context Protocol) server for D&D Beyond. Gives Claude (and other MCP-compatible AI assistants) access to your D&D Beyond characters, campaigns, spells, monsters, items, and more.
+MCP server (Model Context Protocol) pro D&D Beyond: dává Claudovi (a jiným MCP klientům) přístup k vašim postavám, kampaním a referenčním datům (kouzla, příšery, předměty, třídy, rasy, ...).
 
-> **This is a fork** of [AlexWorland/dndbeyond-mcp](https://github.com/AlexWorland/dndbeyond-mcp). It adds **edition-aware reference lookups** (2014 vs 2024) for spells, conditions, monsters, items, classes, species/races, backgrounds, feats, class features, and racial traits — resolved via D&D Beyond's `isLegacy` flag where present, or derived from the entity's source book otherwise — plus `get_class`, `get_race`, `get_background`, and `get_feat` detail lookups, character-independent `search_subclasses`/`get_subclass`, additional reference tools (races, backgrounds, class features, racial traits, source books), optional `campaignId` support across the reference tools, a resumable **compendium snapshot downloader**, **damage/condition resistances in monster stat blocks**, and makes **`check_auth` a real session-liveness probe**. It is the MCP backend for [dndtools](https://github.com/dmjohnston89/dndtools) and is **built from source** (not published to npm — see Installation). Released via annotated tags (current: **`v0.7.0`**); see [Fork changes](#fork-changes).
+> ## VAROVÁNÍ: neoficiální projekt
+>
+> - Server používá **neoficiální, reverzně zjištěná API** D&D Beyond. Nejde o veřejné ani podporované rozhraní.
+> - Použití **může porušovat Podmínky služby (Terms of Service) D&D Beyond**. Používáte ho **na vlastní riziko**, jen s **vlastním účtem a vlastním obsahem**.
+> - API se může **kdykoli změnit nebo přestat fungovat**.
+> - Projekt **nemá žádnou souvislost** s D&D Beyond ani Wizards of the Coast, není jimi schválen ani podporován.
 
-> **Disclaimer:** This project uses unofficial, reverse-engineered D&D Beyond endpoints. It is not affiliated with, endorsed by, or supported by D&D Beyond or Wizards of the Coast. Endpoints may change without notice.
+## Co to je
 
-## Features
+Nezávislý, auditovaný **konsolidační fork** projektu [AlexWorland/dndbeyond-mcp](https://github.com/AlexWorland/dndbeyond-mcp) (neudržovaný). Základem je fork dmjohnston89, doplněný o opravy z dalších forků. Přesný původ změn a autorství najdete v:
 
-- **Character Management** — Read character sheets, update HP, spell slots, death saves, currency
-- **Campaign Access** — List campaigns, view party rosters
-- **Reference Lookups** — Search and retrieve spells, monsters, magic items, feats, conditions, classes, subclasses, species/races, backgrounds, class features, and racial traits — **edition-aware** (2014/2024) across all of them, so you can compare rules between editions or pin a lookup to a specific ruleset
-- **Compendium Snapshots** — Download resumable, structured JSON snapshots of D&D Beyond reference data for offline/resilient access
-- **Workflow Prompts** — Session prep, encounter building, level-up guidance, spell recommendations
-- **Manual cookie auth** — no browser automation; you supply the `CobaltSession` cookie in a local config file
+- [NOTICE.md](NOTICE.md): přehled forků a poděkování,
+- [docs/PORTING-NOTES.md](docs/PORTING-NOTES.md): co bylo odkud převzato a proč,
+- [AUDIT.md](AUDIT.md): výsledky auditu.
 
-## Installation
+Server komunikuje **pouze přes stdio** (žádný HTTP server, žádné otevírání prohlížeče). Přihlášení je ruční: vložíte svou cookie do konfiguračního souboru.
 
-This fork is **not published to npm**, so `npx dndbeyond-mcp` will not work. Build it from source and check out the pinned release tag:
+## Instalace ze zdrojů
+
+Balíček se nepublikuje na npm, staví se lokálně (Node.js >= 20):
 
 ```bash
-git clone https://github.com/dmjohnston89/dndbeyond-mcp
+git clone <URL-VASEHO-REPOZITARE> dndbeyond-mcp   # nebo použijte už existující lokální kopii
 cd dndbeyond-mcp
-npm ci
-npm run build
+npm ci --ignore-scripts
+npm run build      # TypeScript -> dist/
+npm test           # volitelné: spustí testy (vitest)
 ```
 
-The built server entrypoint is `dist/index.js`. The server speaks MCP over stdio only; it opens no network listener.
+> Repozitář nemá nastavený žádný git remote, proto je v `git clone` zástupná adresa.
 
-## Setup
-
-This server does not open a browser or write cookies. Create `~/.dndbeyond-mcp/config.json` yourself (override the location with `DNDBEYOND_CONFIG_FILE` or `MCP_CONFIG_FILE`):
-
-```json
-{"cobaltSession":"<COOKIE>","cookies":[{"name":"CobaltSession","value":"<COOKIE>"}]}
-```
-
-The `CobaltSession` value comes from your own browser's cookies for dndbeyond.com. Restrict the file with `chmod 600` (the server warns on stderr if it is group/world readable), then run the `check_auth` tool to verify the session. The server only ever contacts `dndbeyond.com` and its subdomains over https, and never follows redirects.
-
-## Download a Compendium Snapshot
-
-After authenticating, export the reference content available to your account as compact JSON:
+Registrace v Claude Code (uživatelský rozsah):
 
 ```bash
-npm run compendium:download
+claude mcp add --scope user ddb -- node /Users/kralvaclav/Documents/Coding/dndbeyond-mcp/dist/index.js
 ```
 
-The command writes a manifest plus separate files for spells, monsters, items, classes, feats,
-races, backgrounds, and game configuration to `~/.dndbeyond-mcp/compendium`. Interrupted
-downloads resume from a checkpoint next to the output directory, and a completed snapshot
-replaces the previous one atomically (the old snapshot is kept until the new one is fully
-written).
+Po změně kódu je potřeba znovu spustit `npm run build`.
 
-Use `--output` for a different directory or `--fresh` to discard a saved checkpoint:
+## Konfigurace přihlášení (ruční)
+
+Server soubor pouze **čte**, nikdy do něj nezapisuje.
+
+1. Přihlaste se v prohlížeči na <https://www.dndbeyond.com>.
+2. Otevřete vývojářské nástroje (F12 nebo Cmd+Option+I) a najděte cookies:
+   - Chrome/Edge: záložka **Application** > **Storage** > **Cookies** > `https://www.dndbeyond.com`,
+   - Firefox: záložka **Storage** > **Cookies**,
+   - Safari: Develop > Show Web Inspector > **Storage** > **Cookies**.
+3. Najděte cookie s názvem **`CobaltSession`** a zkopírujte její **Value**.
+4. Vytvořte adresář a soubor s omezenými právy:
 
 ```bash
-npm run compendium:download -- --output ./compendium
-npm run compendium:download -- --fresh
+mkdir -p ~/.dndbeyond-mcp && chmod 700 ~/.dndbeyond-mcp
+$EDITOR ~/.dndbeyond-mcp/config.json
+chmod 600 ~/.dndbeyond-mcp/config.json
 ```
 
-**Snapshots only include content your account owns outright due to copyright/IP concerns.** The downloader calls every reference endpoint without a `campaignId`, so it never pulls in content shared with you via a campaign (see `campaignId` under [Reference](#reference) below) and never enumerates your campaigns to discover what's shared. A snapshot persists to disk after the session ends, so including campaign-shared content would risk leaving a user holding an offline copy of someone else's paid sourcebook content after that campaign's access or sharing is revoked. Live tool calls don't have this problem, since nothing persists beyond the existing TTL cache — see `campaignId` under [Reference](#reference) for those.
-
-## Claude Desktop Configuration
-
-Add this to your Claude Desktop configuration file, pointing at the built entrypoint (absolute path):
-
-**macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+5. Obsah `config.json` (zástupné hodnoty nahraďte svou cookie):
 
 ```json
 {
-  "mcpServers": {
-    "dndbeyond": {
-      "command": "node",
-      "args": ["/abs/path/to/dndbeyond-mcp/dist/index.js"]
-    }
-  }
+  "cobaltSession": "VLOZTE-SEM-HODNOTU-COOKIE-CobaltSession",
+  "cookies": [
+    { "name": "CobaltSession", "value": "VLOZTE-SEM-HODNOTU-COOKIE-CobaltSession" }
+  ]
 }
 ```
 
-After adding the configuration, restart Claude Desktop.
+Schéma podle `src/api/auth.ts`:
 
-## Tools
+- `cobaltSession` (string): stačí samotné toto pole; server z něj sestaví cookie `CobaltSession`.
+- `cookies` (pole objektů `{ "name", "value" }`): pokud je neprázdné, použije se místo `cobaltSession` a odešle se celé. Volitelně sem lze přidat např. cookie `User.ID` (číselné ID uživatele); jinak se ID čte z tokenu.
+- `savedAt` (string): volitelné, server ho nepoužívá k ničemu důležitému.
+- Pokud JSON nejde přečíst, server se tváří, jako by cookie chyběla (obsah souboru se nikdy nevypisuje).
 
-### Character
-- `get_character` — Full character sheet by ID or name
-- `list_characters` — All your characters
-- `update_hp` — Apply damage or healing
-- `update_spell_slots` — Use or restore spell slots
-- `update_death_saves` — Record death saves
-- `update_currency` — Modify gold/silver/copper
-- `use_ability` — Decrement limited-use features
+**Jiné umístění souboru:** proměnná prostředí `DNDBEYOND_CONFIG_FILE` (má přednost) nebo `MCP_CONFIG_FILE`. Výchozí cesta je `~/.dndbeyond-mcp/config.json`.
 
-### Campaign
-- `list_campaigns` — Your active campaigns
-- `get_campaign_characters` — All characters in a campaign
+**Oprávnění:** pokud je soubor čitelný pro skupinu či ostatní (POSIX), server jednou vypíše varování na stderr a doporučí `chmod 600`.
 
-### Reference
-All `search_*` / `get_*` reference tools below accept an optional `edition` (`2014`/`2024`): on a search it collapses same-name 2014/2024 duplicates to the requested edition (tagging a row only when it had to fall back to the other edition), and with no `edition` given it lists every variant, tagging legacy ones `(Legacy)`; on a `get_*` it selects the matching variant and labels its header `*(2014)*`/`*(2024)*`. Monsters, items, races, and spells resolve edition via D&D Beyond's native `isLegacy` flag; classes, backgrounds, feats, class features, and racial traits, whose payloads don't carry that flag, derive it from the entity's primary source book (2014-ruleset sourcebooks vs. 2024-ruleset ones) — items apply the same source-derived fallback too, since it's unconfirmed whether the live items payload reliably carries a native flag. If D&D Beyond's shared config endpoint (which the source-derivation path depends on) is unreachable, edition can't be determined for those entity types — rows are tagged `[edition unknown]`/`*(edition undetermined)*` rather than a guessed, possibly-wrong edition, and a one-line note explains why.
+**Platnost a obnova:** cookie `CobaltSession` časem vyprší nebo se zneplatní (např. odhlášení). Přesnou dobu platnosti z kódu zjistit nelze. Server si cookie vymění za krátkodobý bearer token; pokud výměna selže (typicky HTTP 401/403), přihlaste se znovu v prohlížeči, zkopírujte novou hodnotu `CobaltSession` do `config.json` a spusťte nástroj `check_auth`.
 
-Most of these tools (spells, items, feats, classes, subclasses, races, backgrounds, class features) also accept an optional `campaignId`: it unlocks content a campaign's DM shared with your account but that you don't own outright (e.g. a subclass from a sourcebook only the DM owns) — distinct from the account's normal owned-content view. Get valid IDs from `list_campaigns`. (`search_racial_traits` doesn't take it yet — see [Known issues](#known-issues).)
+**Ověření:** v klientovi zavolejte nástroj **`check_auth`**. Provede skutečný test platnosti session (nová výměna tokenu). Nástroj `setup_auth` jen vypíše nápovědu k formátu; nic neukládá.
 
-**`campaignId` is opt-in, not automatic.** It's `undefined` by default on every call, so a lookup only sees campaign-shared content when `campaignId` is explicitly passed — there's no server-side fallback that retries an empty/not-found result against the account's campaigns. Whether an AI assistant driving these tools chooses to call `list_campaigns` and retry with `campaignId` after an initial miss is up to that assistant's own judgment in the moment, not something this server enforces or guarantees. See [Known issues](#known-issues) for the compendium downloader's related gap.
+> **Nikdy tento soubor nekomitujte, nesdílejte ani neposílejte do chatu. Cookie `CobaltSession` je rovnocenná přístupu k vašemu účtu.**
 
-- `search_spells` / `get_spell` — Spell lookup with filters
-- `search_monsters` / `get_monster` — Monster stat blocks
-- `search_items` / `get_item` — Magic item catalog
-- `search_feats` / `get_feat` — Feat discovery and full feat text
-- `get_condition` — Condition rules; accepts an optional `edition` (`2014`/`2024`, default `2024`). **Breaking change in `v0.7.0`:** previously defaulted to `2014` — see [Fork changes](#fork-changes).
-- `search_classes` / `get_class` — Base class info; `get_class` includes the full level-by-level base class feature list, useful for comparing e.g. the 2014 vs 2024 Ranger's Favored Enemy
-- `search_subclasses` / `get_subclass` — Subclass info, independent of any character: works even if nobody on your roster has the subclass, and always returns the full level-by-level progression regardless of any character's actual level. `className` narrows the search to one class and is recommended for speed (omitting it scans every class); `get_subclass` includes the subclass's own tenets/flavor text where D&D Beyond provides it
-- `search_races` / `get_race` — Race/species lookup by name; `get_race` includes full racial traits
-- `search_backgrounds` / `get_background` — Background lookup by name; `get_background` includes ability score choices, proficiencies, and the granted feature
-- `search_class_features` — Class feature lookup by name, class, or level; covers both base-class and subclass features (e.g. `name: "Glory"` finds Oath of Glory's features without knowing they're on a Paladin subclass)
-- `search_racial_traits` — Racial trait lookup by name or race
-- `list_sources` — Source book IDs/names from D&D Beyond config
+## Bezpečnost
 
-### Utility
-- `setup_auth` — Show manual cookie setup instructions (no browser, nothing is saved)
-- `check_auth` — Verify the session is live (performs a real cobalt-token liveness probe against D&D Beyond, not just a config-file existence check)
+- **Síť:** všechny požadavky procházejí ochranou (`guardedFetch` v `src/api/guard.ts`), která povolí jen `https` na `dndbeyond.com` a jeho subdomény (např. `*.dndbeyond.com`, `auth-service.dndbeyond.com`); přesměrování se nesledují.
+- **Cookies se nelogují** ani se nedostávají do chybových hlášek (hodnoty se z textu chyb odstraňují).
+- Žádná telemetrie (v kódu žádná nenalezena), žádný HTTP listener, žádný prohlížeč.
+- Žádné instalační skripty: instalace přes `npm ci --ignore-scripts`.
+- Server používá cache (TTL 60 s), rate limiter (2 požadavky/s) a circuit breaker.
 
-## Resources
+## Nástroje
 
-| URI | Description |
-|-----|-------------|
-| `dndbeyond://characters` | Your character list |
-| `dndbeyond://character/{id}` | Character sheet |
-| `dndbeyond://character/{id}/spells` | Spell list |
-| `dndbeyond://character/{id}/inventory` | Inventory |
-| `dndbeyond://campaigns` | Your campaigns |
-| `dndbeyond://campaign/{id}/party` | Party roster |
+Anotace nástrojů (viz `src/server.ts`) říkají klientovi, co nástroj dělá:
 
-## Prompts
+- `readOnlyHint: true`: jen čte,
+- `destructiveHint: false`: zápis, který něco přidává a nepřepisuje stav,
+- `destructiveHint: true`: zápis, který přepisuje nebo odebírá stav (HP, sloty, měna, volby, odpočinky, smazání).
 
-| Prompt | Purpose |
-|--------|---------|
-| `character-summary` | Full character rundown |
-| `session-prep` | DM session preparation |
-| `encounter-builder` | Balanced encounter design |
-| `spell-advisor` | Spell recommendations |
-| `level-up-guide` | Level-up walkthrough |
-| `rules-lookup` | Rules clarification |
+### Čtecí nástroje (read-only)
 
-## Fork changes
+| Nástroj | Účel |
+|---|---|
+| `setup_auth` | nápověda k ruční konfiguraci (nedělá žádný požadavek) |
+| `check_auth` | ověří platnost session |
+| `get_character`, `list_characters`, `get_definition` | postavy (detail `summary` / `sheet` / `full`), seznam postav, definice |
+| `list_campaigns`, `get_campaign_characters` | kampaně a postavy v nich |
+| `search_monsters`, `get_monster` | příšery |
+| `search_spells`, `get_spell` | kouzla |
+| `search_items`, `get_item` | předměty |
+| `search_feats`, `get_feat`, `get_condition` | dovednosti (feats), stavy |
+| `search_classes`, `get_class`, `search_subclasses`, `get_subclass` | třídy a podtřídy |
+| `search_races`, `get_race`, `search_backgrounds`, `get_background` | rasy/druhy a zázemí |
+| `search_class_features`, `search_racial_traits`, `list_sources` | rysy tříd, rasové rysy, zdrojové knihy |
 
-Released as annotated tags (dndtools pins one by tag):
+### Zapisovací nástroje (mění skutečnou postavu)
 
-- **`v0.2.0`** — Edition-aware **conditions**: a 2024 (SRD 5.2) condition set plus an `edition` parameter on `get_condition` (default `2014`).
-- **`v0.3.0`** — Edition-aware **monster search + lookup**: `search_monsters` / `get_monster` resolve the requested edition via D&D Beyond's `isLegacy` flag — preferring the selected edition, collapsing cross-edition duplicate names, and keeping/tagging other-edition-only results. Mirrors the existing `get_spell` edition handling.
-- **`v0.4.0`** — `check_auth` is now a **real session-liveness probe**: it performs a cobalt-token exchange against D&D Beyond rather than only checking whether a config file exists, so callers can detect an expired-but-present cookie.
-- **`v0.4.1`** — Dependency audit fix (`npm audit fix`); dropped the unused `undici` dependency.
-- **`v0.5.0`** — Added `search_races`, `search_backgrounds`, `search_class_features`, `search_racial_traits`, and `list_sources` reference tools, and a resumable **compendium snapshot downloader** (`npm run compendium:download`) that exports spells/monsters/items/classes/feats/races/backgrounds/game-config as structured JSON.
-- **`v0.6.0`** — `get_monster` now includes **damage resistances/immunities/vulnerabilities and condition immunities** (previously fetched but discarded); fixed monster **saving-throw bonuses** rendering as `+null` for standard (non-overridden) proficiencies by computing them from the ability modifier and CR proficiency bonus.
-- **`v0.7.0`** — `search_class_features` **was dead since `v0.5.0`** (its `class-feature/collection` endpoint 404s on every input against the live API) and is now rebuilt from `classes()` + `subclasses()`, fixing a latent cross-class collapse bug along the way (same-named base features on different classes, e.g. Channel Divinity on Cleric vs. Paladin, now key on class+name instead of colliding). Beyond that:
-  - **Edition-aware lookups extended to every remaining compendium entity**: `get_class`, `get_race`/species, `get_background`, and `get_feat` detail tools; `edition` + tagging wired into `search_classes`, `search_races`, `search_backgrounds`, `search_feats`, `search_class_features`, `search_racial_traits`, `search_items`/`get_item`, and — newly — `search_spells`/`get_spell` (previously the only search tool with no `edition` param at all). Classes/backgrounds/feats/class features/racial traits derive edition from source book via `isLegacyBySource()` when no native flag exists; a config outage now degrades honestly to an explicit `[edition unknown]`/`*(edition undetermined)*` tag instead of a silently-wrong `[2024]` guess.
-  - **Character-independent `search_subclasses` / `get_subclass`**, built on `game-data/subclasses` (the `class-feature/collection` endpoint used previously doesn't exist on the live API). Works even if no character on the roster has the subclass, and always returns the full level-by-level progression rather than capping at any character's current level.
-  - **`campaignId` support** threaded through the reference tools (spells, items, feats, classes, subclasses, class features, races, backgrounds) so campaign-shared content surfaces when explicitly requested — opt-in only, never automatic (see [Reference](#reference)).
-  - `get_item`, `get_monster`, and `get_spell` now label their header with the returned edition, matching the other `get_*` detail tools.
-  - A cold `search_class_features` call with an **exact** `className` match now narrows its subclass fetches to the matching class up front instead of fanning out across every class. Narrowing is exact-match-only rather than substring: `className` here is later matched against a *composite* class+subclass name (e.g. "Cleric (War Domain)"), so a substring narrowing pass — one that only inspects *base*-class names — could resolve to the wrong class (or an unintended extra one) and silently drop every other class's matching subclass features. A substring `className` (e.g. anything that doesn't exactly name a class) now falls back to the full scan, same as a `className` that matches no class at all.
-  - A subclass whose base class returned no feature list of its own (unowned source, campaign-narrowed response) no longer misattributes the entire base-class feature set to that subclass — `get_subclass` and `search_class_features` now say so explicitly instead of guessing.
-  - **`list_sources`** now takes an optional `nameFilter` — matched against both the source's short code and its full title — since the unfiltered list runs to ~53k characters on a typical account. `resolveSourceId` (used internally by `search_items`'/`search_monsters`' `source` filter) had the same short-code-only matching gap and was fixed alongside it.
-- **`v0.7.0` breaking change** — `get_condition` now **defaults to `2024`** (current) instead of `2014`, matching every other edition-aware tool's default. The old default was a deliberate `v0.2.0` choice that became a cross-tool trap once every compendium entity became edition-aware: the same conversation could get 2024 rules from `get_class` and 2014 rules from `get_condition` with neither call passing `edition`. Pass `edition: "2014"` explicitly to keep the old behavior.
-- **`v0.7.0` breaking change** — every compendium `get_*` detail tool (`get_class`, `get_background`, `get_feat`, `get_item`, `get_race`, `get_spell`, `get_subclass`) now **defaults to `2024`** when `edition` is omitted, instead of silently returning whichever variant the live API happened to list first (frequently 2014). This is the same class of cross-tool trap as the `get_condition` default above — `get_spell("Fireball")` with no `edition` argument can now return a different variant than before — so it gets its own bullet rather than riding along as an ordinary fix. Fixed once in the shared `pickByEdition` helper (plus `get_subclass`'s equivalent inline selection logic) rather than per call site, so this can't be reintroduced by a future handler forgetting a guard. Pass `edition` explicitly if you rely on the old first-listed behavior.
+Přidávají (`destructiveHint: false`): `add_condition`, `create_character`, `add_class`, `add_inventory_items`.
 
-## Known issues
+Přepisují / odebírají (`destructiveHint: true`): `update_hp`, `set_inspiration`, `remove_condition`, `update_spell_slots`, `update_death_saves`, `update_currency`, `use_ability`, `update_pact_magic`, `long_rest`, `short_rest`, `cast_spell`, `delete_character`, `set_background`, `set_background_choice`, `set_class_feature_choice`, `set_race_trait_choice`, `set_feat_choice`, `resolve_choices`, `set_species`, `set_ability_score`, `update_character_name`, `set_class_level`, `set_ability_score_type`, `set_starting_equipment_type`, `set_gold`, `update_description`.
 
-- **`search_racial_traits` returns an error against the live API.** D&D Beyond's `racial-trait/collection` endpoint doesn't return the flat list the tool expects — its real envelope nests the trait list under `data.definitionData`, which comes back empty for every query-parameter combination tried so far. This is a pre-existing defect (not introduced by the edition-awareness or `campaignId` work) and is tracked for a follow-up fix.
-- **Compendium snapshots don't include campaign-shared content, by design.** `npm run compendium:download` never passes `campaignId`, so a snapshot only ever contains content the account owns outright — not content shared via a campaign (see `campaignId` under [Reference](#reference)). This isn't a gap to close: a snapshot persists to disk, so pulling in campaign-shared content would risk leaving someone holding an offline copy of paid sourcebook content after their access to that campaign is revoked. Not planned, on copyright/IP grounds.
+**Důležité:** tyto nástroje mění vaši reálnou postavu na D&D Beyond. V klientovi je nechte v **výchozím režimu „ask“** (potvrzení při každém volání). **Nepřidávejte je do allow-listu** oprávnění v Claude Code (`permissions.allow`). Do allow-listu lze případně dát jen čtecí nástroje.
 
-## Security
+## Použití: příprava encounterů
 
-This server reads your D&D Beyond session cookie from `~/.dndbeyond-mcp/config.json` (you create it; the server never writes it) and never logs it. The cookie provides full access to your D&D Beyond account. Never share this file. The server only communicates with `dndbeyond.com` domains.
+Hlavní scénář je čtení dat pro sestavení setkání:
 
-## License
+- **Příšery:** `search_monsters` (hledání) a `get_monster` (kompletní stat block včetně odolností).
+- **Postavy družiny:** `list_campaigns`, `get_campaign_characters`, `get_character` (úroveň, HP, AC, schopnosti) případně `list_characters` pro postavy mimo kampaň.
+- **Pravidla:** `get_condition`, `search_spells`, `get_spell`, `search_items`.
 
-MIT
+Server obsahuje i pracovní prompty (např. příprava sezení a encounterů). **Zápis encounterů** do D&D Beyond není podporován a je mimo rozsah projektu.
+
+## Známá omezení
+
+- Zapisovací endpointy a **ID stavů (conditions)** nejsou ověřeny proti živé službě. Viz [docs/CONDITIONS.md](docs/CONDITIONS.md) (zvolená abecední tabulka, Exhaustion = 4, forky se v tom rozcházejí) a [docs/PORTING-NOTES.md](docs/PORTING-NOTES.md).
+- Určeno pro osobní použití. Žádná záruka funkčnosti, API se může změnit.
+- Testy v `tests/` běží proti mockům, ne proti živé službě.
+
+## Licence a poděkování
+
+MIT, viz [LICENSE](LICENSE). Autoři původního projektu a forků jsou uvedeni v [NOTICE.md](NOTICE.md).
+
+---
+
+# English summary
+
+**dndbeyond-mcp** is an independent, audited consolidation fork of the unmaintained [AlexWorland/dndbeyond-mcp](https://github.com/AlexWorland/dndbeyond-mcp), built on the dmjohnston89 fork plus fixes from other forks (see [NOTICE.md](NOTICE.md), [docs/PORTING-NOTES.md](docs/PORTING-NOTES.md), [AUDIT.md](AUDIT.md)). It is an MCP server over **stdio only** (no HTTP, no browser).
+
+**Warning:** it relies on unofficial, reverse-engineered D&D Beyond APIs. It may violate the D&D Beyond Terms of Service; use it at your own risk, with your own account and content only. It may break at any time. Not affiliated with D&D Beyond or Wizards of the Coast.
+
+**Install (from source, Node >= 20):**
+
+```bash
+npm ci --ignore-scripts && npm run build && npm test
+claude mcp add --scope user ddb -- node /Users/kralvaclav/Documents/Coding/dndbeyond-mcp/dist/index.js
+```
+
+**Auth:** create `~/.dndbeyond-mcp/config.json` by hand (`mkdir -p ~/.dndbeyond-mcp && chmod 700 ~/.dndbeyond-mcp`, `chmod 600` on the file) with `cobaltSession` (and optionally `cookies: [{name, value}]`). Copy the `CobaltSession` cookie from your browser dev tools while logged in at dndbeyond.com. Override the path with `DNDBEYOND_CONFIG_FILE` or `MCP_CONFIG_FILE`. When the session expires, copy a fresh cookie. Verify with the `check_auth` tool. Never commit or share this file: the cookie is equivalent to account access.
+
+**Security:** network access only to `*.dndbeyond.com` (including `auth-service.dndbeyond.com`) via a guard, no redirects; cookies are never logged; no telemetry found in the code; no install scripts.
+
+**Tools:** read-only tools (characters, campaigns, monsters, spells, items, classes, races, backgrounds, feats, conditions, sources) are annotated `readOnlyHint`. Write tools modify your real character (`update_hp`, `update_spell_slots`, `update_death_saves`, `update_currency`, `use_ability`, rests, `cast_spell`, `delete_character`, builder tools and more; full list in the Czech tables above) and carry `destructiveHint: true` (or `false` for purely additive ones). Keep them on the client's default "ask" prompt; do not allow-list them.
+
+**Encounter prep:** use `search_monsters` / `get_monster` plus `list_campaigns`, `get_campaign_characters`, `get_character`. Writing encounters is out of scope.
+
+**Limitations:** write endpoints and condition ids are not verified against the live service (see [docs/CONDITIONS.md](docs/CONDITIONS.md)); personal use only. MIT license; credits in [NOTICE.md](NOTICE.md).
