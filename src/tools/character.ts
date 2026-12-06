@@ -14,6 +14,9 @@ import type {
 import type { DdbCampaign, DdbCampaignCharacter2 } from "../types/api.js";
 import { fuzzyMatch, levenshteinDistance } from "../utils/fuzzy-match.js";
 import { ABILITY_NAMES, ABILITY_SUBTYPE_MAP, calculateAbilityModifier, sumModifierBonuses, computeCharacterAbilityScore, computeLevel, calculateMaxHp, calculateCurrentHp, calculateAc } from "../utils/character-calculations.js";
+import { collectSpells, getUsableSpells } from "../utils/character-spells.js";
+import { computeSpellSlots } from "../utils/character-spell-slots.js";
+import { withSubclassSpells } from "../utils/subclass-spells.js";
 
 interface GetCharacterParams {
   characterId?: number;
@@ -56,11 +59,10 @@ function formatHp(char: DdbCharacter): string {
 }
 
 function formatSpells(char: DdbCharacter): string {
-  const allSpells = getAllSpells(char);
+  const prepared = getUsableSpells(char);
 
-  if (allSpells.length === 0) return StringUtils.EMPTY;
+  if (prepared.length === 0) return StringUtils.EMPTY;
 
-  const prepared = allSpells.filter((s) => s.prepared || s.alwaysPrepared);
   const preparedByLevel = prepared.reduce((acc, spell) => {
     const level = spell.definition.level;
     if (!acc[level]) acc[level] = [];
@@ -93,17 +95,6 @@ function formatInventory(char: DdbCharacter): string {
 // ============================================================================
 // UTILITY FUNCTIONS
 // ============================================================================
-
-function getAllSpells(char: DdbCharacter): DdbSpell[] {
-  return [
-    ...(char.spells.class ?? []),
-    ...(char.spells.race ?? []),
-    ...(char.spells.background ?? []),
-    ...(char.spells.item ?? []),
-    ...(char.spells.feat ?? []),
-    ...(char.classSpells ?? []).flatMap((group) => group.spells ?? []),
-  ];
-}
 
 function stripHtml(s: string | null | undefined): string {
   if (!s) return StringUtils.EMPTY;
@@ -323,7 +314,7 @@ function formatProficiencies(char: DdbCharacter): string {
 }
 
 function formatSpellcasting(char: DdbCharacter): string {
-  const allSpells = getAllSpells(char);
+  const allSpells = collectSpells(char);
 
   if (allSpells.length === 0) return StringUtils.EMPTY;
 
@@ -446,30 +437,19 @@ function formatSpeed(char: DdbCharacter): string {
 }
 
 function formatSpellSlots(char: DdbCharacter): string {
-  if (!char.spellSlots || char.spellSlots.length === 0) {
-    return StringUtils.EMPTY;
-  }
+  const { spellSlots, pactMagic } = computeSpellSlots(char);
+  const render = (slot: { used: number; available: number }) => {
+    const used = Math.min(slot.used, slot.available);
+    return `${"\u25CF".repeat(slot.available - used)}${"\u25CB".repeat(used)} (${slot.used}/${slot.available} used)`;
+  };
 
-  const lines = char.spellSlots
-    .filter(slot => slot.available > 0)
-    .map(slot => {
-      const filled = "\u25CF".repeat(slot.available - slot.used);
-      const empty = "\u25CB".repeat(slot.used);
-      return `Level ${slot.level}: ${filled}${empty} (${slot.used}/${slot.available} used)`;
-    });
+  const lines = spellSlots.map((slot) => `Level ${slot.level}: ${render(slot)}`);
+  if (pactMagic) {
+    lines.push(`Pact Magic (Level ${pactMagic.level}): ${render(pactMagic)}`);
+  }
 
   if (lines.length === 0) return StringUtils.EMPTY;
-
-  let result = `\n--- Spell Slots ---\n${lines.join("\n")}`;
-
-  // Add pact magic if available
-  if (char.pactMagic && char.pactMagic.available > 0) {
-    const filled = "\u25CF".repeat(char.pactMagic.available - char.pactMagic.used);
-    const empty = "\u25CB".repeat(char.pactMagic.used);
-    result += `\nPact Magic (Level ${char.pactMagic.level}): ${filled}${empty} (${char.pactMagic.used}/${char.pactMagic.available} used)`;
-  }
-
-  return result;
+  return `\n--- Spell Slots ---\n${lines.join("\n")}`;
 }
 
 function formatHitDice(char: DdbCharacter): string {
@@ -711,7 +691,7 @@ function searchDefinitions(char: DdbCharacter, query: string): DefinitionResult[
   const q = query.toLowerCase();
 
   // Search spells
-  const allSpells = getAllSpells(char);
+  const allSpells = collectSpells(char);
   for (const spell of allSpells) {
     if (spell.definition.name.toLowerCase().includes(q)) {
       results.push({
@@ -820,8 +800,7 @@ function formatCharacterFull(char: DdbCharacter): string {
   const definitionSections: string[] = [];
 
   // Spells
-  const allSpells = getAllSpells(char);
-  const preparedSpells = allSpells.filter((s) => s.prepared || s.alwaysPrepared);
+  const preparedSpells = getUsableSpells(char);
   if (preparedSpells.length > 0) {
     const spellDefs = preparedSpells
       .sort((a, b) => a.definition.level - b.definition.level || a.definition.name.localeCompare(b.definition.name))
@@ -984,10 +963,13 @@ export async function getCharacter(
     return { content: [{ type: "text", text: idOrError }] };
   }
 
-  const character = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(idOrError),
-    `character:${idOrError}`,
-    60_000
+  const character = await withSubclassSpells(
+    client,
+    await client.get<DdbCharacter>(
+      ENDPOINTS.character.get(idOrError),
+      `character:${idOrError}`,
+      60_000
+    )
   );
 
   const detail = params.detail ?? "sheet";
@@ -1088,10 +1070,13 @@ export async function getDefinition(
     return { content: [{ type: "text", text: idOrError }] };
   }
 
-  const character = await client.get<DdbCharacter>(
-    ENDPOINTS.character.get(idOrError),
-    `character:${idOrError}`,
-    60_000
+  const character = await withSubclassSpells(
+    client,
+    await client.get<DdbCharacter>(
+      ENDPOINTS.character.get(idOrError),
+      `character:${idOrError}`,
+      60_000
+    )
   );
 
   const results = searchDefinitions(character, params.name);
@@ -1587,17 +1572,20 @@ export async function castSpell(
   }
 
   try {
-    const character = await client.get<DdbCharacter>(
-      ENDPOINTS.character.get(params.characterId),
-      `character:${params.characterId}`,
-      60_000
+    const character = await withSubclassSpells(
+      client,
+      await client.get<DdbCharacter>(
+        ENDPOINTS.character.get(params.characterId),
+        `character:${params.characterId}`,
+        60_000
+      )
     );
 
     // Find the spell in character's spell lists — resolve only against spells
     // actually prepared/available today, not the full classSpells pool (a
     // wizard's spellbook can list dozens of known-but-unprepared spells).
-    const allSpells = getAllSpells(character);
-    const preparedSpells = allSpells.filter((s) => s.prepared || s.alwaysPrepared);
+    const allSpells = collectSpells(character);
+    const preparedSpells = getUsableSpells(character);
     const spellNameLower = params.spellName.toLowerCase();
     const spell = preparedSpells.find(
       (s) => s.definition.name.toLowerCase() === spellNameLower

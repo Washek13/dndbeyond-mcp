@@ -29,11 +29,14 @@ export interface DdbCharacter {
   feats: DdbFeat[];
   notes: DdbNotes;
   level?: number;
-  pactMagic?: {
-    level: number;
-    used: number;
-    available: number;
-  } | null;
+  /**
+   * Older payloads: one object. character-service v5: one row per pact slot level, with
+   * `available` often 0 (see utils/character-spell-slots.ts).
+   */
+  pactMagic?:
+    | { level: number; used: number; available: number }
+    | Array<{ level: number; used: number; available: number }>
+    | null;
   spellSlots?: Array<{
     level: number;
     used: number;
@@ -41,6 +44,11 @@ export interface DdbCharacter {
   }>;
   hitDiceUsed?: number;
   classSpells?: DdbClassSpellGroup[];
+  /**
+   * Subclass spells (Circle of the Moon Spells, Domain Spells, ...). Not part of the DDB
+   * payload: filled in by withSubclassSpells() from the always-prepared endpoint.
+   */
+  subclassSpells?: DdbSpell[];
 }
 
 export interface DdbRace {
@@ -52,11 +60,31 @@ export interface DdbRace {
 
 export interface DdbClass {
   id: number;
-  definition: { id: number; name: string };
-  subclassDefinition: { name: string; classFeatures: DdbClassFeature[] } | null;
+  definition: {
+    id: number;
+    name: string;
+    canCastSpells?: boolean;
+    spellRules?: DdbSpellRules | null;
+    /** 1 = prepares spells (Druid, Cleric, Wizard); null = knows a fixed list (Warlock, Bard). */
+    spellPrepareType?: number | null;
+  };
+  subclassDefinition: {
+    id?: number;
+    name: string;
+    canCastSpells?: boolean;
+    classFeatures: DdbClassFeature[];
+  } | null;
   level: number;
   isStartingClass: boolean;
   classFeatures: DdbClassFeature[];
+}
+
+export interface DdbSpellRules {
+  multiClassSpellSlotDivisor: number;
+  /** 1 = round down, 2 = round up */
+  multiClassSpellSlotRounding: number;
+  /** Indexed by class level; each entry lists slot counts for spell levels 1-9. */
+  levelSpellSlots: number[][];
 }
 
 export interface DdbBackground {
@@ -129,6 +157,8 @@ export interface DdbSpell {
   };
   prepared: boolean;
   alwaysPrepared: boolean;
+  /** True for spells on the character's known list (DDB's `classSpells`). */
+  countsAsKnownSpell?: boolean;
   usesSpellSlot: boolean;
 }
 

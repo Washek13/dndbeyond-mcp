@@ -113,3 +113,52 @@ describe("castSpell — classSpells prepared filtering", () => {
     expect(client.put).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("castSpell — cantrips and known-spells classes", () => {
+  function entry(name: string, level: number, flags: Record<string, unknown> = {}) {
+    return { ...fireballEntry(false), definition: { ...fireballEntry(false).definition, name, level }, ...flags };
+  }
+
+  it("casts an unflagged cantrip without touching spell slots (DDB never flags cantrips as prepared)", async () => {
+    const character: DdbCharacter = {
+      ...baseCharacter,
+      classSpells: [{ characterClassId: 1, spells: [entry("Fire Bolt", 0)] }],
+    };
+    const client = {
+      get: vi.fn().mockResolvedValue(character),
+      put: vi.fn(),
+    } as unknown as DdbClient;
+
+    const result = await castSpell(client, { characterId: 123, spellName: "Fire Bolt" });
+
+    expect(result.content[0].text).toContain("Cast Fire Bolt (cantrip)");
+    expect(client.put).not.toHaveBeenCalled();
+  });
+
+  it("casts a spell of a known-spells class even though DDB leaves it unflagged", async () => {
+    const character: DdbCharacter = {
+      ...baseCharacter,
+      classes: [
+        {
+          id: 7,
+          definition: { id: 1, name: "Sorcerer", spellPrepareType: null },
+          subclassDefinition: null,
+          level: 5,
+          isStartingClass: true,
+          classFeatures: [],
+        },
+      ] as unknown as DdbCharacter["classes"],
+      classSpells: [{ characterClassId: 7, spells: [entry("Fireball", 3)] }],
+      spellSlots: [{ level: 3, used: 0, available: 2 }],
+    };
+    const client = {
+      get: vi.fn().mockResolvedValue(character),
+      put: vi.fn().mockResolvedValue(undefined),
+    } as unknown as DdbClient;
+
+    const result = await castSpell(client, { characterId: 123, spellName: "Fireball" });
+
+    expect(result.content[0].text).toContain("Cast Fireball at level 3");
+    expect(client.put).toHaveBeenCalledTimes(1);
+  });
+});
