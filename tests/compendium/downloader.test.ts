@@ -45,7 +45,7 @@ function completeMockClient(options: { failMonsterId?: number; failCategory?: "b
   ];
 
   const get = vi.fn(async (url: string) => {
-    if (url.includes("always-known-spells") || url.includes("always-prepared-spells")) return spells;
+    if (url.includes("always-known-spells") || url.includes("always-prepared-spells") || url.includes("/game-data/spells?")) return spells;
     if (url.includes("/items")) return [{ id: 2, name: "Zebra Blade" }, { id: 1, name: "Adamantine Armor" }];
     if (url.includes("/classes")) return [{ id: 2, name: "Wizard" }, { id: 1, name: "Bard" }];
     if (url.includes("/feats")) {
@@ -112,7 +112,8 @@ describe("downloadCompendiumData", () => {
 
     const spellCalls = get.mock.calls.filter(([url]) => String(url).includes("spells"));
     expect(spellCalls).toHaveLength(32);
-    expect(spellCalls.filter(([url]) => String(url).includes("always-known-spells"))).toHaveLength(16);
+    expect(spellCalls.filter(([url]) => String(url).includes("always-known-spells"))).toHaveLength(8);
+    expect(spellCalls.filter(([url]) => String(url).includes("/game-data/spells?"))).toHaveLength(8);
     expect(spellCalls.filter(([url]) => String(url).includes("always-prepared-spells"))).toHaveLength(16);
     expect(data.spells.map((entry) => {
       const value = entry as DdbSpell;

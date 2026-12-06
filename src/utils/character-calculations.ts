@@ -83,6 +83,29 @@ export function sumModifierBonuses(
   return total;
 }
 
+const DEFAULT_ABILITY_SCORE_MAXIMUM = 20;
+
+/**
+ * The highest value an ability score can reach: 20, raised by "<ability>-score-maximum"
+ * modifiers (bonus adds, set replaces; e.g. Primal Champion, epic boons). The subType
+ * name follows DDB's "<ability>-score" pattern; not seen in a live payload yet.
+ */
+function abilityScoreMaximum(
+  modifiers: Record<string, DdbModifier[]>,
+  subType: string,
+  inventory?: DdbInventoryItem[]
+): number {
+  const maxSubType = `${subType}-maximum`;
+  let maximum = DEFAULT_ABILITY_SCORE_MAXIMUM;
+  for (const mod of activeModifiers(modifiers, inventory)) {
+    if (mod.subType !== maxSubType) continue;
+    const value = modifierValue(mod);
+    if (value == null) continue;
+    if (mod.type === "set") maximum = Math.max(maximum, value);
+  }
+  return maximum + sumModifierBonuses(modifiers, maxSubType, inventory);
+}
+
 export function computeFinalAbilityScore(
   base: DdbAbilityScore[],
   bonus: DdbAbilityScore[],
@@ -97,7 +120,10 @@ export function computeFinalAbilityScore(
   const baseValue = base.find((s) => s.id === id)?.value ?? 10;
   const bonusValue = bonus.find((s) => s.id === id)?.value ?? 0;
   const subType = ABILITY_SUBTYPE_MAP[id] ?? "";
-  const computed = baseValue + bonusValue + sumModifierBonuses(modifiers, subType, inventory);
+  const uncapped = baseValue + bonusValue + sumModifierBonuses(modifiers, subType, inventory);
+  // Scores stop at 20 unless a feature raises the maximum (DDB web sheet caps Květomil's
+  // 18 + 1 + 2 WIS at 20, verified 2026-12-06). Overrides and "set" items are not capped.
+  const computed = Math.min(uncapped, abilityScoreMaximum(modifiers, subType, inventory));
 
   // "set" modifiers (Belt of Giant Strength, Gloves of Dexterity, ...) raise the score to
   // a fixed value but never lower it. Found in both grahamethompson and skorokithakis.
@@ -268,4 +294,53 @@ export function calculateAc(char: DdbCharacter): number {
     );
 
   return finalAc;
+}
+
+const DEFAULT_WALKING_SPEED = 30;
+
+/**
+ * Walking speed in feet: the species' base speed (race.weightSpeeds.normal.walk), raised
+ * to the highest "set innate-speed-walking" modifier (Wood Elf Fleet of Foot: 35), plus
+ * speed bonuses. Matches the DDB web sheet (Wood Elf 35, Hill Dwarf 25; 2026-12-06).
+ */
+export function calculateWalkingSpeed(char: DdbCharacter): number {
+  let base = char.race?.weightSpeeds?.normal?.walk || DEFAULT_WALKING_SPEED;
+  for (const mod of activeModifiers(char.modifiers ?? {}, char.inventory)) {
+    if (mod.type !== "set" || mod.subType !== "innate-speed-walking") continue;
+    const value = modifierValue(mod);
+    if (value != null && value > base) base = value;
+  }
+
+  const modifiers = char.modifiers ?? {};
+  const bonus =
+    sumModifierBonuses(modifiers, "speed", char.inventory) +
+    sumModifierBonuses(modifiers, "unarmored-movement", char.inventory) +
+    sumModifierBonuses(modifiers, "innate-speed-walking", char.inventory);
+  return base + bonus;
+}
+
+/**
+ * The character's modifiers as D&D Beyond applies them to a multiclass character: a class
+ * modifier marked `availableToMulticlass: false` (saving throws, armor, weapons, skills)
+ * counts only when it comes from a feature of the starting class. The web sheet of a
+ * Rogue 3 / Wizard 3 / Cleric 1 / Warlock 1 shows DEX and INT saves only (2026-12-06).
+ * A modifier whose feature is not found on any class is kept.
+ */
+export function multiclassAwareModifiers(char: DdbCharacter): Record<string, DdbModifier[]> {
+  const modifiers = char.modifiers ?? {};
+  const classes = char.classes ?? [];
+  if (classes.length <= 1 || !Array.isArray(modifiers.class)) return modifiers;
+
+  const featureIds = (cls: (typeof classes)[number]) =>
+    (cls.classFeatures ?? []).map((f) => f.definition?.id).filter((id): id is number => typeof id === "number");
+  const startingIds = new Set(classes.filter((c) => c.isStartingClass).flatMap(featureIds));
+  const otherIds = new Set(classes.filter((c) => !c.isStartingClass).flatMap(featureIds));
+
+  const classMods = modifiers.class.filter(
+    (mod) =>
+      mod.availableToMulticlass !== false ||
+      startingIds.has(mod.componentId) ||
+      !otherIds.has(mod.componentId)
+  );
+  return { ...modifiers, class: classMods };
 }

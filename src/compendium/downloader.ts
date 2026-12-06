@@ -77,7 +77,7 @@ interface MonsterDetailResponse {
 }
 
 const spellRequests = [
-  (classId: number) => ENDPOINTS.gameData.alwaysKnownSpells(classId, 1),
+  (classId: number) => ENDPOINTS.gameData.classSpells(classId, 20), // only source of cantrips
   (classId: number) => ENDPOINTS.gameData.alwaysKnownSpells(classId, 20),
   (classId: number) => ENDPOINTS.gameData.alwaysPreparedSpells(classId, 1),
   (classId: number) => ENDPOINTS.gameData.alwaysPreparedSpells(classId, 20),

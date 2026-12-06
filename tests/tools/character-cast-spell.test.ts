@@ -215,3 +215,63 @@ describe("castSpell — cantrips and known-spells classes", () => {
     expect(client.put).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("castSpell — Paladin/Warlock multiclass slot choice", () => {
+  function spellEntry(name: string, level: number) {
+    return { ...fireballEntry(true), definition: { ...fireballEntry(true).definition, name, level } };
+  }
+  function multiclass(pactUsed: number, slotUsed: number): DdbCharacter {
+    return {
+      ...baseCharacter,
+      classes: [
+        { id: 1, definition: { id: 4, name: "Paladin", spellPrepareType: 1 }, subclassDefinition: null, level: 2, isStartingClass: true, classFeatures: [] },
+        { id: 2, definition: { id: 7, name: "Warlock", spellPrepareType: null }, subclassDefinition: null, level: 2, isStartingClass: false, classFeatures: [] },
+      ] as unknown as DdbCharacter["classes"],
+      classSpells: [
+        { characterClassId: 1, spells: [spellEntry("Heroism", 1)] },
+        { characterClassId: 2, spells: [spellEntry("Hex", 1)] },
+      ],
+      spellSlots: [{ level: 1, used: slotUsed, available: 2 }],
+      pactMagic: { level: 1, used: pactUsed, available: 2 },
+    } as unknown as DdbCharacter;
+  }
+  function client(character: DdbCharacter): DdbClient {
+    return { get: vi.fn().mockResolvedValue(character), put: vi.fn().mockResolvedValue(undefined) } as unknown as DdbClient;
+  }
+  const SLOTS = "https://character-service.dndbeyond.com/character/v5/spell/slots";
+  const PACT = "https://character-service.dndbeyond.com/character/v5/spell/pact-magic";
+
+  it("casts a Paladin spell with a regular slot, not a pact slot", async () => {
+    const c = client(multiclass(0, 0));
+    const result = await castSpell(c, { characterId: 123, spellName: "Heroism" });
+    expect(result.content[0].text).toContain("Cast Heroism at level 1");
+    expect(c.put).toHaveBeenCalledWith(SLOTS, { characterId: 123, level1: 1 }, ["character:123"]);
+  });
+
+  it("casts a Warlock spell with a pact slot", async () => {
+    const c = client(multiclass(0, 0));
+    await castSpell(c, { characterId: 123, spellName: "Hex" });
+    expect(c.put).toHaveBeenCalledWith(PACT, { characterId: 123, level1: 1 }, ["character:123"]);
+  });
+
+  it("falls back to a regular slot when the pact slots are used up", async () => {
+    const c = client(multiclass(2, 0));
+    const result = await castSpell(c, { characterId: 123, spellName: "Hex" });
+    expect(result.content[0].text).toContain("Cast Hex at level 1");
+    expect(c.put).toHaveBeenCalledWith(SLOTS, { characterId: 123, level1: 1 }, ["character:123"]);
+  });
+
+  it("falls back to a pact slot when the regular slots are used up", async () => {
+    const c = client(multiclass(0, 2));
+    const result = await castSpell(c, { characterId: 123, spellName: "Heroism" });
+    expect(result.content[0].text).toContain("using pact magic");
+    expect(c.put).toHaveBeenCalledWith(PACT, { characterId: 123, level1: 1 }, ["character:123"]);
+  });
+
+  it("refuses without writing when both kinds are used up", async () => {
+    const c = client(multiclass(2, 2));
+    const result = await castSpell(c, { characterId: 123, spellName: "Heroism" });
+    expect(result.content[0].text).toBe("No slot left to cast Heroism at level 1 (level 1 slots 2/2 used; pact slots 2/2 used).");
+    expect(c.put).not.toHaveBeenCalled();
+  });
+});

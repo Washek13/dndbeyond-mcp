@@ -54,3 +54,12 @@ describe("ENDPOINTS.gameData campaignId support", () => {
     expect(ENDPOINTS.gameData.alwaysKnownSpells(7, 5, 111)).toContain("classLevel=5");
   });
 });
+
+describe("classSpells (the only endpoint with cantrips)", () => {
+  it("targets game-data/spells with the class, level and optional campaign", () => {
+    expect(ENDPOINTS.gameData.classSpells(7)).toBe(
+      "https://character-service.dndbeyond.com/character/v5/game-data/spells?classId=7&classLevel=20&sharingSetting=3"
+    );
+    expect(ENDPOINTS.gameData.classSpells(7, 20, 111)).toContain("&campaignId=111");
+  });
+});

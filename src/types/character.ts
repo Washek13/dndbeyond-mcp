@@ -56,6 +56,8 @@ export interface DdbRace {
   baseRaceName: string;
   isHomebrew: boolean;
   racialTraits: DdbRacialTrait[];
+  /** Base speeds of the species; `normal.walk` is 25 for a Hill Dwarf, 30 for most. */
+  weightSpeeds?: { normal?: { walk?: number; fly?: number; burrow?: number; swim?: number; climb?: number } } | null;
 }
 
 export interface DdbClass {
@@ -201,7 +203,7 @@ export interface DdbTraits {
 export interface DdbLimitedUse {
   maxUses: number;
   numberUsed: number;
-  resetType: number; // 1 = Long Rest, 2 = Short Rest
+  resetType: number; // 1 = Short Rest, 2 = Long Rest (verified live 2026-12-06: Arcane Recovery is 2)
   resetTypeDescription: string;
 }
 
@@ -227,6 +229,8 @@ export interface DdbModifier {
   friendlySubtypeName: string;
   componentId: number;
   componentTypeId: number;
+  /** false: granted only when the feature belongs to the starting class (class saves, most proficiencies). */
+  availableToMulticlass?: boolean | null;
 }
 
 export interface DdbFeat {
@@ -243,6 +247,8 @@ export interface DdbFeat {
 export interface DdbClassFeature {
   // Class features nest under .definition; subclass features are flat
   definition?: {
+    /** Matches DdbModifier.componentId of the modifiers this feature grants. */
+    id?: number;
     name: string;
     requiredLevel: number;
     description: string;

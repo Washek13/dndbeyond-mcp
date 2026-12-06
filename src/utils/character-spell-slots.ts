@@ -52,7 +52,7 @@ const MULTICLASS_SPELL_SLOTS: number[][] = [
 
 type ClassEntry = DdbCharacter["classes"][number];
 
-function isWarlock(cls: ClassEntry): boolean {
+export function isWarlock(cls: ClassEntry): boolean {
   return cls.definition.name.toLowerCase() === "warlock";
 }
 

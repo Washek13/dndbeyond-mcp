@@ -11,9 +11,15 @@ export const ENDPOINTS = {
     updateLimitedUse: () => `${DDB_CHARACTER_SERVICE}/character/v5/action/limited-use`,
     setInspiration: () => `${DDB_CHARACTER_SERVICE}/character/v5/character/inspiration`,
     condition: () => `${DDB_CHARACTER_SERVICE}/character/v5/condition`,
+    // Rests: GET ?characterId= only returns a preview text of what would recover
+    // ("20 Hit Points, Up to 3 Hit Dice, 2 Spell Slots") and changes nothing. The rest is
+    // applied by POST with characterId in the body (short rest also needs
+    // classHitDiceUsed, {} for none; without it DDB answers 500). Verified live 2026-12-06.
     rest: {
-      short: (characterId: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/short?characterId=${characterId}`,
-      long: (characterId: number) => `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/long?characterId=${characterId}`,
+      short: () => `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/short`,
+      long: () => `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/long`,
+      preview: (kind: "short" | "long", characterId: number) =>
+        `${DDB_CHARACTER_SERVICE}/character/v5/character/rest/${kind}?characterId=${characterId}`,
     },
     // Write endpoints that replaced the old /character/{id}/... paths (those return 404).
     // characterId travels in the body. Slot and pact writes take `level<N>: used`
@@ -91,6 +97,14 @@ export const ENDPOINTS = {
       const campaign = campaignId ? `&campaignId=${campaignId}` : "";
       return `${DDB_CHARACTER_SERVICE}/character/v5/game-data/always-known-spells?classId=${classId}&classLevel=${classLevel}&sharingSetting=3${campaign}`;
     },
+    // The class's full spell list, cantrips included (auth required). always-known-spells
+    // never returns cantrips at any classLevel (classLevel=1 gives level-1 spells), so
+    // this is the only source for them. Verified live 2026-12-06: Warlock gives 18
+    // cantrips (Eldritch Blast, ...) here and none from always-known-spells.
+    classSpells: (classId: number, classLevel: number = 20, campaignId?: number) => {
+      const campaign = campaignId ? `&campaignId=${campaignId}` : "";
+      return `${DDB_CHARACTER_SERVICE}/character/v5/game-data/spells?classId=${classId}&classLevel=${classLevel}&sharingSetting=3${campaign}`;
+    },
     alwaysPreparedSpells: (classId: number, classLevel: number = 20, campaignId?: number) => {
       const campaign = campaignId ? `&campaignId=${campaignId}` : "";
       return `${DDB_CHARACTER_SERVICE}/character/v5/game-data/always-prepared-spells?classId=${classId}&classLevel=${classLevel}&sharingSetting=3${campaign}`;
@@ -103,6 +117,8 @@ export const ENDPOINTS = {
     // those two instead of this endpoint. Kept only as a documented dead end
     // so nobody rediscovers and re-wires it.
     classFeatureCollection: () => `${DDB_CHARACTER_SERVICE}/character/v5/game-data/class-feature/collection`,
+    // Dead end like classFeatureCollection: answers { definitionData: [], accessTypes: {} }
+    // (verified live 2026-12-06). searchRacialTraits reads traits from races() instead.
     racialTraitCollection: () => `${DDB_CHARACTER_SERVICE}/character/v5/game-data/racial-trait/collection`,
     // Subclasses aren't included in classes() (each class record's `subclasses`
     // field doesn't exist on the real payload — only `subclassDefinition`,

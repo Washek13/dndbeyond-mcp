@@ -163,8 +163,8 @@ const SPELLCASTING_CLASS_IDS = [1, 2, 3, 4, 5, 6, 7, 8]; // Bard through Wizard
 const DEFAULT_EDITION: Edition = "2024";
 
 /**
- * Loads the full spell compendium by querying always-known-spells and always-prepared-spells for all classes.
- * Queries both classLevel=1 (for cantrips/level 0 spells) and classLevel=20 (for levels 1-9).
+ * Loads the full spell compendium for all classes from the class spell list (game-data/spells,
+ * the only endpoint that returns cantrips), always-known-spells and always-prepared-spells.
  * Deduplicates by spell definition name.
  */
 async function loadSpellCompendium(client: DdbClient, campaignId?: number): Promise<DdbSpell[]> {
@@ -173,11 +173,11 @@ async function loadSpellCompendium(client: DdbClient, campaignId?: number): Prom
   const totalRequests = SPELLCASTING_CLASS_IDS.length * 4; // 2 for known, 2 for prepared
 
   for (const classId of SPELLCASTING_CLASS_IDS) {
-    // Fetch cantrips (level 0) by querying at classLevel=1
+    // Full class list, the only source of cantrips (always-known-spells has none)
     try {
       const cantrips = await client.get<DdbSpell[]>(
-        ENDPOINTS.gameData.alwaysKnownSpells(classId, 1, campaignId),
-        campaignCacheKey(`spell-compendium:class:${classId}:cantrips`, campaignId),
+        ENDPOINTS.gameData.classSpells(classId, 20, campaignId),
+        campaignCacheKey(`spell-compendium:class:${classId}:class-list`, campaignId),
         86_400_000, // 24h
       );
 
@@ -2183,7 +2183,7 @@ interface DdbRace {
   size: string;
   sources: Array<{ sourceId: number }>;
   racialTraits?: Array<{
-    definition: { name: string; description: string; hideOnDetailsPage?: boolean };
+    definition: { name: string; description: string; snippet?: string; hideOnDetailsPage?: boolean };
   }>;
 }
 
@@ -2654,80 +2654,62 @@ export async function searchClassFeatures(
   };
 }
 
-// --- Racial trait types ---
-
-interface DdbRacialTrait {
-  id: number;
-  name: string;
-  description: string;
-  snippet: string;
-  raceId: number;
-  raceName?: string;
-  isHomebrew: boolean;
-  sources: Array<{ sourceId: number }>;
-}
+// --- Racial traits ---
 
 /**
  * Search for racial traits by name or race.
+ *
+ * Traits are read from the races payload (each race carries its `racialTraits`).
+ * The game-data/racial-trait/collection endpoint is not usable: it answers
+ * `{ definitionData: [], accessTypes: {} }` (verified live 2026-12-06).
+ * Races are collapsed by edition first, so a trait is listed once per race.
  */
 export async function searchRacialTraits(
   client: DdbClient,
   params: RacialTraitSearchParams
 ): Promise<ToolResult> {
-  const cacheKey = "game-data:racial-traits";
-  const traits = await client.get<DdbRacialTrait[]>(
-    ENDPOINTS.gameData.racialTraitCollection(),
-    cacheKey,
+  const races = await client.get<DdbRace[]>(
+    ENDPOINTS.gameData.races(),
+    campaignCacheKey("game-data:races", undefined),
     86_400_000,
   );
 
-  const config = await getGameConfigSafe(client);
-  let matched = withLegacyFlag(config, traits ?? []);
-
-  if (params.name) {
-    const searchName = params.name.toLowerCase();
-    matched = matched.filter((t) => t.name.toLowerCase().includes(searchName));
-  }
-
+  let matchedRaces = (races ?? []).filter((r) => r.fullName || r.baseName).map(withRaceName);
   if (params.raceName) {
     const searchRace = params.raceName.toLowerCase();
-    matched = matched.filter(
-      (t) => t.raceName?.toLowerCase().includes(searchRace)
-    );
+    matchedRaces = matchedRaces.filter((r) => r.name.toLowerCase().includes(searchRace));
   }
+  matchedRaces = collapseByEdition(matchedRaces, params.edition);
 
-  // Edition: collapse cross-edition duplicates (same race/trait name) to the
-  // selected edition.
-  matched = collapseByEdition(matched, params.edition);
+  const searchName = params.name?.toLowerCase();
+  const matched = matchedRaces.flatMap((race) =>
+    (race.racialTraits ?? [])
+      .map((t) => t.definition)
+      .filter((d) => d?.name && !d.hideOnDetailsPage)
+      .filter((d) => !searchName || d.name.toLowerCase().includes(searchName))
+      .map((d) => ({ name: d.name, text: d.snippet || d.description || "", raceName: race.name, isLegacy: race.isLegacy }))
+  );
 
-  matched.sort((a, b) => {
-    // Sort by race name, then by trait name
-    const raceComp = (a.raceName || "").localeCompare(b.raceName || "");
-    if (raceComp !== 0) return raceComp;
-    return a.name.localeCompare(b.name);
-  });
-
-  const total = matched.length;
-  matched = matched.slice(0, 30);
-  const configNote = configUnavailableNote(config, params.edition);
+  matched.sort((a, b) => a.raceName.localeCompare(b.raceName) || a.name.localeCompare(b.name));
 
   if (matched.length === 0) {
     return {
-      content: [{ type: "text", text: `No racial traits found matching the search criteria.${configNote}` }],
+      content: [{ type: "text", text: "No racial traits found matching the search criteria." }],
     };
   }
 
+  const total = matched.length;
+  const shown = matched.slice(0, 30);
   const lines = [`# Racial Trait Search Results (${total > 30 ? `showing 30 of ${total}` : `${total} found`})\n`];
-  for (const trait of matched) {
-    const raceName = trait.raceName || "Unknown";
+  for (const trait of shown) {
     const editionTag = editionSuffix(trait.isLegacy, params.edition);
-    lines.push(`- **${trait.name}**${editionTag} — ${raceName}`);
+    lines.push(`- **${trait.name}** — ${trait.raceName}${editionTag}`);
 
-    const desc = stripHtml(trait.snippet || trait.description || "").substring(0, 100);
+    const desc = stripHtml(trait.text).substring(0, 100);
     if (desc) lines.push(`  ${desc}${desc.length >= 100 ? "..." : ""}`);
   }
 
   return {
-    content: [{ type: "text", text: lines.join("\n") + configNote }],
+    content: [{ type: "text", text: lines.join("\n") }],
   };
 }

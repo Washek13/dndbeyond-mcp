@@ -208,14 +208,17 @@ export async function buildServer(
   // Register character write tools
   server.tool(
     "update_hp",
-    "Update a character's hit points (positive = heal, negative = damage). Optionally set temporary HP.",
+    "Update a character's hit points (positive = heal, negative = damage). Damage is taken from temporary HP first. Optionally set temporary HP (applied before the damage).",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       hpChange: z
         .coerce.number()
+        .int()
         .describe("HP change (positive for healing, negative for damage)"),
       tempHp: z
         .coerce.number()
+        .int()
+        .min(0)
         .optional()
         .describe("Set temporary hit points to this value"),
     },
@@ -388,7 +391,7 @@ export async function buildServer(
 
   server.tool(
     "short_rest",
-    "Perform a short rest: resets pact magic, short-rest abilities, and handles hit dice (server-side)",
+    "Perform a short rest: resets pact magic and short-rest abilities (server-side). Spends no hit dice.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
     },
@@ -604,11 +607,11 @@ export async function buildServer(
 
   server.tool(
     "set_ability_score",
-    "Set an ability score value for a character. statId: 1=STR, 2=DEX, 3=CON, 4=INT, 5=WIS, 6=CHA. type: 1=standard array, 2=rolled, 3=point buy.",
+    "Set an ability score value for a character. statId: 1=STR, 2=DEX, 3=CON, 4=INT, 5=WIS, 6=CHA. type chooses which value is written: 1=base score (default; species/background bonuses are added on top), 2=other bonus, 3=override (replaces the final score and hides all bonuses). The generation method (standard array / rolled / point buy) is set with set_ability_score_type, not here.",
     {
       characterId: z.coerce.number().int().positive().describe("The character ID"),
       statId: z.coerce.number().int().min(1).max(6).describe("Ability stat ID (1=STR, 2=DEX, 3=CON, 4=INT, 5=WIS, 6=CHA)"),
-      type: z.coerce.number().int().describe("Score type (1=standard array, 2=rolled, 3=point buy)"),
+      type: z.coerce.number().int().min(1).max(3).default(1).describe("Which value to write: 1=base score (default), 2=other bonus, 3=override score"),
       value: z.coerce.number().int().min(1).max(30).describe("The ability score value"),
     },
     WRITE_IDEMPOTENT,

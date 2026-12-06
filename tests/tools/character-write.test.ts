@@ -154,7 +154,7 @@ describe("updateHp", () => {
       { characterId: 123, removedHitPoints: 15, temporaryHitPoints: 0 },
       ["character:123"]
     );
-    expect(result.content[0].text).toContain("Damaged Test Character for 5 HP");
+    expect(result.content[0].text).toContain("Test Character took 5 damage (5 from HP)");
   });
 
   it("should not allow negative HP", async () => {
@@ -166,6 +166,50 @@ describe("updateHp", () => {
     expect(mockClient.put).toHaveBeenCalledWith(
       expect.anything(),
       { characterId: 123, removedHitPoints: 45, temporaryHitPoints: 0 },
+      expect.anything()
+    );
+  });
+
+  it("takes damage from temporary HP first", async () => {
+    (mockClient.get as ReturnType<typeof vi.fn>).mockResolvedValue({ ...mockCharacter, temporaryHitPoints: 5 });
+    const result = await updateHp(mockClient, { characterId: 123, hpChange: -8 });
+
+    expect(mockClient.put).toHaveBeenCalledWith(
+      expect.anything(),
+      { characterId: 123, removedHitPoints: 13, temporaryHitPoints: 0 },
+      expect.anything()
+    );
+    expect(result.content[0].text).toContain("took 8 damage (5 absorbed by temp HP, 3 from HP)");
+  });
+
+  it("leaves HP untouched when temporary HP cover the damage", async () => {
+    (mockClient.get as ReturnType<typeof vi.fn>).mockResolvedValue({ ...mockCharacter, temporaryHitPoints: 5 });
+    await updateHp(mockClient, { characterId: 123, hpChange: -2 });
+
+    expect(mockClient.put).toHaveBeenCalledWith(
+      expect.anything(),
+      { characterId: 123, removedHitPoints: 10, temporaryHitPoints: 3 },
+      expect.anything()
+    );
+  });
+
+  it("sets new temporary HP before applying damage in the same call", async () => {
+    await updateHp(mockClient, { characterId: 123, hpChange: -3, tempHp: 10 });
+
+    expect(mockClient.put).toHaveBeenCalledWith(
+      expect.anything(),
+      { characterId: 123, removedHitPoints: 10, temporaryHitPoints: 7 },
+      expect.anything()
+    );
+  });
+
+  it("healing does not touch temporary HP", async () => {
+    (mockClient.get as ReturnType<typeof vi.fn>).mockResolvedValue({ ...mockCharacter, temporaryHitPoints: 4 });
+    await updateHp(mockClient, { characterId: 123, hpChange: 3 });
+
+    expect(mockClient.put).toHaveBeenCalledWith(
+      expect.anything(),
+      { characterId: 123, removedHitPoints: 7, temporaryHitPoints: 4 },
       expect.anything()
     );
   });

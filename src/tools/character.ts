@@ -13,9 +13,9 @@ import type {
 } from "../types/character.js";
 import { fuzzyMatch } from "../utils/fuzzy-match.js";
 import { getCharacterRoster, matchCharacterByName, type RosterEntry } from "../utils/character-roster.js";
-import { ABILITY_NAMES, ABILITY_SUBTYPE_MAP, calculateAbilityModifier, sumModifierBonuses, computeCharacterAbilityScore, computeLevel, calculateMaxHp, calculateCurrentHp, calculateAc } from "../utils/character-calculations.js";
+import { ABILITY_NAMES, ABILITY_SUBTYPE_MAP, calculateAbilityModifier, sumModifierBonuses, computeCharacterAbilityScore, computeLevel, calculateMaxHp, calculateCurrentHp, calculateAc, calculateWalkingSpeed, multiclassAwareModifiers } from "../utils/character-calculations.js";
 import { collectSpells, getUsableSpells } from "../utils/character-spells.js";
-import { computeSpellSlots } from "../utils/character-spell-slots.js";
+import { computeSpellSlots, isWarlock } from "../utils/character-spell-slots.js";
 import { withSubclassSpells } from "../utils/subclass-spells.js";
 
 interface GetCharacterParams {
@@ -211,7 +211,7 @@ function formatSavingThrows(char: DdbCharacter): string {
 
   for (let id = 1; id <= 6; id++) {
     const mod = getAbilityModNumeric(char, id);
-    const proficient = hasModifierBySubType(char.modifiers, SAVING_THROW_SUBTYPES[id], "proficiency");
+    const proficient = hasModifierBySubType(multiclassAwareModifiers(char), SAVING_THROW_SUBTYPES[id], "proficiency");
     const total = mod + (proficient ? profBonus : 0);
     const sign = total >= 0 ? "+" : "";
     const prof = proficient ? " *" : "";
@@ -223,11 +223,12 @@ function formatSavingThrows(char: DdbCharacter): string {
 
 function formatSkills(char: DdbCharacter): string {
   const profBonus = calculateProficiencyBonus(computeLevel(char));
+  const modifiers = multiclassAwareModifiers(char);
 
   const lines = SKILL_DEFINITIONS.map((skill) => {
     const abilityMod = getAbilityModNumeric(char, skill.abilityId);
-    const proficient = hasModifierBySubType(char.modifiers, skill.subType, "proficiency");
-    const expertise = hasModifierBySubType(char.modifiers, skill.subType, "expertise");
+    const proficient = hasModifierBySubType(modifiers, skill.subType, "proficiency");
+    const expertise = hasModifierBySubType(modifiers, skill.subType, "expertise");
 
     let total = abilityMod;
     let marker = "";
@@ -272,7 +273,7 @@ function formatProficiencies(char: DdbCharacter): string {
   const tools: Set<string> = new Set();
   const languages: Set<string> = new Set();
 
-  for (const list of Object.values(char.modifiers)) {
+  for (const list of Object.values(multiclassAwareModifiers(char))) {
     if (!Array.isArray(list)) continue;
     for (const mod of list) {
       if (mod.type !== "proficiency") continue;
@@ -422,16 +423,7 @@ function formatRacialTraitNames(char: DdbCharacter): string {
 }
 
 function formatSpeed(char: DdbCharacter): string {
-  // Base walking speed for most races is 30 ft
-  let baseSpeed = 30;
-
-  // Check modifiers for speed bonuses
-  let speedBonus = sumModifierBonuses(char.modifiers, "speed", char.inventory);
-  speedBonus += sumModifierBonuses(char.modifiers, "unarmored-movement", char.inventory);
-  speedBonus += sumModifierBonuses(char.modifiers, "innate-speed-walking", char.inventory);
-
-  const totalSpeed = baseSpeed + speedBonus;
-  return `Speed: ${totalSpeed} ft`;
+  return `Speed: ${calculateWalkingSpeed(char)} ft`;
 }
 
 function formatSpellSlots(char: DdbCharacter): string {
@@ -1054,20 +1046,25 @@ export async function updateHp(
 ): Promise<{ content: Array<{ type: "text"; text: string }> }> {
   const character = await getFreshCharacter(client, params.characterId);
 
-  const newRemovedHp = Math.max(
-    0,
-    Math.min(
-      calculateMaxHp(character),
-      character.removedHitPoints - params.hpChange
-    )
-  );
+  const maxHp = calculateMaxHp(character);
+  const currentBefore = maxHp - character.removedHitPoints;
+
+  // Temporary HP soak damage first (PHB "Temporary Hit Points"); healing never touches
+  // them. A tempHp given in the same call is set before the damage is applied.
+  const tempBefore = params.tempHp ?? character.temporaryHitPoints ?? 0;
+  const damage = params.hpChange < 0 ? -params.hpChange : 0;
+  const absorbed = Math.min(tempBefore, damage);
+  const newTemp = tempBefore - absorbed;
+  const hpDelta = params.hpChange < 0 ? -(damage - absorbed) : params.hpChange;
+
+  const newRemovedHp = Math.max(0, Math.min(maxHp, character.removedHitPoints - hpDelta));
 
   // DDB rejects the request (400 "Missing required field: temporaryHitPoints") when the
-  // field is omitted, so always send it: the new value if given, else the current one.
+  // field is omitted, so always send it.
   const putBody = {
     characterId: params.characterId,
     removedHitPoints: newRemovedHp,
-    temporaryHitPoints: params.tempHp ?? character.temporaryHitPoints ?? 0,
+    temporaryHitPoints: newTemp,
   };
 
   await client.put(
@@ -1076,13 +1073,20 @@ export async function updateHp(
     [`character:${params.characterId}`]
   );
 
-  const action = params.hpChange > 0 ? "Healed" : "Damaged";
-  const amount = Math.abs(params.hpChange);
-  const newCurrent = calculateMaxHp(character) - newRemovedHp;
-
-  let text = `${action} ${character.name} for ${amount} HP. Current HP: ${newCurrent}/${calculateMaxHp(character)}`;
-  if (params.tempHp !== undefined) {
-    text += ` (${params.tempHp} temp HP)`;
+  const newCurrent = maxHp - newRemovedHp;
+  const changed = Math.abs(newCurrent - currentBefore);
+  let text: string;
+  if (params.hpChange > 0) {
+    text = `Healed ${character.name} for ${changed} HP.`;
+  } else if (params.hpChange < 0) {
+    text = `${character.name} took ${damage} damage`
+      + (absorbed > 0 ? ` (${absorbed} absorbed by temp HP, ${changed} from HP).` : ` (${changed} from HP).`);
+  } else {
+    text = `HP of ${character.name} unchanged.`;
+  }
+  text += ` Current HP: ${newCurrent}/${maxHp}`;
+  if (newTemp > 0 || params.tempHp !== undefined) {
+    text += ` (${newTemp} temp HP)`;
   }
 
   return {
@@ -1468,25 +1472,39 @@ export async function updatePactMagic(
   }
 }
 
+/** What DDB says a rest would recover; empty when unknown. The GET changes nothing. */
+async function restPreview(client: DdbClient, kind: "short" | "long", characterId: number): Promise<string> {
+  try {
+    const preview = await client.get<unknown>(
+      ENDPOINTS.character.rest.preview(kind, characterId),
+      `rest-preview:${kind}:${characterId}:${Date.now()}`,
+      0,
+    );
+    return typeof preview === "string" ? preview.trim() : StringUtils.EMPTY;
+  } catch {
+    return StringUtils.EMPTY;
+  }
+}
+
 export async function longRest(
   client: DdbClient,
   params: LongRestParams
 ): Promise<{ content: Array<{ type: "text"; text: string }> }> {
   // Server-side long rest handles all resets atomically:
   // HP, spell slots, pact magic, limited-use abilities, hit dice, death saves
-  await client.get<unknown>(
-    ENDPOINTS.character.rest.long(params.characterId),
-    `rest:long:${params.characterId}:${Date.now()}`,
-    0,
-    { idempotent: false } // state-changing GET: never auto-retry
+  const preview = await restPreview(client, "long", params.characterId);
+  await client.post<unknown>(
+    ENDPOINTS.character.rest.long(),
+    { characterId: params.characterId },
+    [`character:${params.characterId}`]
   );
-  client.invalidateCache(`character:${params.characterId}`);
 
+  const recovered = preview ? ` Recovered: ${preview}.` : " D&D Beyond reported nothing to recover.";
   return {
     content: [
       {
         type: "text",
-        text: `Long rest completed for character ${params.characterId}. All HP, spell slots, and long-rest abilities have been restored.`,
+        text: `Long rest completed for character ${params.characterId}.${recovered}`,
       },
     ],
   };
@@ -1496,20 +1514,21 @@ export async function shortRest(
   client: DdbClient,
   params: ShortRestParams
 ): Promise<{ content: Array<{ type: "text"; text: string }> }> {
-  // Server-side short rest handles pact magic, short-rest abilities, hit dice
-  await client.get<unknown>(
-    ENDPOINTS.character.rest.short(params.characterId),
-    `rest:short:${params.characterId}:${Date.now()}`,
-    0,
-    { idempotent: false } // state-changing GET: never auto-retry
+  // Server-side short rest handles pact magic and short-rest abilities. No hit dice are
+  // spent (classHitDiceUsed is required by DDB; {} means none).
+  const preview = await restPreview(client, "short", params.characterId);
+  await client.post<unknown>(
+    ENDPOINTS.character.rest.short(),
+    { characterId: params.characterId, classHitDiceUsed: {} },
+    [`character:${params.characterId}`]
   );
-  client.invalidateCache(`character:${params.characterId}`);
 
+  const recovered = preview ? ` Recovered: ${preview}.` : " D&D Beyond reported nothing to recover.";
   return {
     content: [
       {
         type: "text",
-        text: `Short rest completed for character ${params.characterId}. Pact magic and short-rest abilities have been restored.`,
+        text: `Short rest completed for character ${params.characterId}.${recovered}`,
       },
     ],
   };
@@ -1519,6 +1538,15 @@ interface CastSpellParams {
   characterId: number;
   spellName: string;
   level?: number;
+}
+
+/** Whether the spell comes from a Warlock's class spell list (those prefer pact slots). */
+function isWarlockSpell(char: DdbCharacter, spell: DdbSpell): boolean {
+  const name = spell.definition.name;
+  return (char.classSpells ?? []).some((group) => {
+    const cls = (char.classes ?? []).find((c) => c.id === group.characterClassId);
+    return cls !== undefined && isWarlock(cls) && (group.spells ?? []).some((s) => s === spell || s.definition.name === name);
+  });
 }
 
 export async function castSpell(
@@ -1589,15 +1617,18 @@ export async function castSpell(
 
     const slots = computeSpellSlots(character);
     const pact = slots.pactMagic;
+    const slotData = slots.spellSlots.find((s) => s.level === spellLevel && s.available > 0);
 
-    // Warlocks cast with pact slots when the spell fits their pact slot level
-    if (pact && spellLevel <= pact.level) {
+    // Pact and regular slots are interchangeable (PHB multiclassing, "Pact Magic"), so
+    // a Warlock spell prefers a pact slot and any other spell a regular slot, and each
+    // falls back to the other kind when its own is used up or does not fit the level.
+    const pactUsable = pact !== null && spellLevel <= pact.level && pact.used < pact.available;
+    const regularUsable = slotData !== undefined && slotData.used < slotData.available;
+    const preferPact = isWarlockSpell(character, spell);
+    const usePact = preferPact ? pactUsable : pactUsable && !regularUsable;
+
+    if (usePact && pact) {
       const newUsed = pact.used + 1;
-      if (newUsed > pact.available) {
-        return {
-          content: [{ type: "text", text: `No pact magic slots remaining (${pact.used}/${pact.available} used).` }],
-        };
-      }
       await client.put(
         ENDPOINTS.character.updatePactMagic(),
         { characterId: params.characterId, [`level${pact.level}`]: newUsed },
@@ -1611,15 +1642,8 @@ export async function castSpell(
       };
     }
 
-    // Use regular spell slot
-    const slotData = slots.spellSlots.find((s) => s.level === spellLevel);
-    if (slotData) {
+    if (regularUsable && slotData) {
       const newUsed = slotData.used + 1;
-      if (newUsed > slotData.available) {
-        return {
-          content: [{ type: "text", text: `No level ${spellLevel} spell slots remaining (${slotData.used}/${slotData.available} used).` }],
-        };
-      }
       await client.put(
         ENDPOINTS.character.updateSpellSlots(),
         { characterId: params.characterId, [`level${spellLevel}`]: newUsed },
@@ -1633,11 +1657,22 @@ export async function castSpell(
       };
     }
 
-    // No slot of this level: writing a guessed slot count would corrupt the sheet.
+    // Nothing left: say what was checked. Writing a guessed slot count would corrupt the sheet.
+    const states: string[] = [];
+    if (slotData) states.push(`level ${spellLevel} slots ${slotData.used}/${slotData.available} used`);
+    if (pact && spellLevel <= pact.level) states.push(`pact slots ${pact.used}/${pact.available} used`);
+    if (states.length === 0) {
+      return {
+        content: [{
+          type: "text",
+          text: `${character.name} has no level ${spellLevel} spell slots available to cast ${spell.definition.name}.`,
+        }],
+      };
+    }
     return {
       content: [{
         type: "text",
-        text: `${character.name} has no level ${spellLevel} spell slots available to cast ${spell.definition.name}.`,
+        text: `No slot left to cast ${spell.definition.name} at level ${spellLevel} (${states.join("; ")}).`,
       }],
     };
   } catch (error) {
@@ -1891,8 +1926,12 @@ export async function setAbilityScore(
     { characterId: params.characterId, statId: params.statId, type: params.type, value: params.value },
     [`character:${params.characterId}`]
   );
-  return { content: [{ type: "text", text: `Set ${abilityName} to ${params.value} on character ${params.characterId}.` }] };
+  const field = SCORE_FIELD[params.type] ?? `type ${params.type}`;
+  return { content: [{ type: "text", text: `Set ${abilityName} ${field} to ${params.value} on character ${params.characterId}.` }] };
 }
+
+/** DDB's ability-score `type` selects the field written (verified live 2026-12-06). */
+const SCORE_FIELD: Record<number, string> = { 1: "base score", 2: "other bonus", 3: "override score" };
 
 interface UpdateCharacterNameParams {
   characterId: number;

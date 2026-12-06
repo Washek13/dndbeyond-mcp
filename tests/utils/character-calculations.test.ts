@@ -6,6 +6,8 @@ import {
   computeLevel,
   calculateMaxHp,
   calculateCurrentHp,
+  calculateWalkingSpeed,
+  multiclassAwareModifiers,
 } from "../../src/utils/character-calculations.js";
 import type { DdbCharacter, DdbModifier } from "../../src/types/character.js";
 
@@ -26,6 +28,30 @@ describe("computeFinalAbilityScore", () => {
 
     const result = computeFinalAbilityScore(baseStats, bonusStats, overrideStats, modifiers, 1);
     expect(result).toBe(17); // 15 + 2
+  });
+
+  it("caps the computed score at 20 (DDB shows WIS 18 + 1 + 2 as 20)", () => {
+    const modifiers = {
+      race: [
+        { type: "bonus", subType: "wisdom-score", value: 1 },
+        { type: "bonus", subType: "wisdom-score", value: 2 },
+      ],
+      class: [], background: [], item: [], feat: [], condition: [],
+    } as any;
+    const result = computeFinalAbilityScore([{ id: 5, value: 18 }], [], [], modifiers, 5);
+    expect(result).toBe(20);
+  });
+
+  it("lets a maximum modifier raise the cap, and never caps an override", () => {
+    const modifiers = {
+      race: [], background: [], item: [], feat: [], condition: [],
+      class: [
+        { type: "bonus", subType: "strength-score", value: 4 },
+        { type: "bonus", subType: "strength-score-maximum", value: 4 },
+      ],
+    } as any;
+    expect(computeFinalAbilityScore([{ id: 1, value: 20 }], [], [], modifiers, 1)).toBe(24);
+    expect(computeFinalAbilityScore([{ id: 1, value: 10 }], [], [{ id: 1, value: 25 }], modifiers, 1)).toBe(25);
   });
 
   it("should return override value when present", () => {
@@ -450,5 +476,48 @@ describe("calculateCurrentHp", () => {
 
     const result = calculateCurrentHp(char);
     expect(result).toBe(42);
+  });
+});
+
+describe("calculateWalkingSpeed (checked against the DDB web sheet)", () => {
+  const empty = { race: [], class: [], background: [], item: [], feat: [], condition: [] };
+  function char(walk: number | undefined, race: any[] = []): any {
+    return { race: { weightSpeeds: walk === undefined ? undefined : { normal: { walk } } }, modifiers: { ...empty, race }, inventory: [] };
+  }
+
+  it("uses the species' base speed (Hill Dwarf 25)", () => {
+    expect(calculateWalkingSpeed(char(25))).toBe(25);
+  });
+
+  it("raises it to a set innate-speed-walking modifier (Wood Elf 35)", () => {
+    expect(calculateWalkingSpeed(char(30, [{ type: "set", subType: "innate-speed-walking", value: 35 }]))).toBe(35);
+  });
+
+  it("falls back to 30 and adds speed bonuses", () => {
+    expect(calculateWalkingSpeed(char(undefined, [{ type: "bonus", subType: "speed", value: 10 }]))).toBe(40);
+  });
+});
+
+describe("multiclassAwareModifiers (checked against the DDB web sheet)", () => {
+  const save = (ability: string, componentId: number, multi = false) =>
+    ({ type: "proficiency", subType: `${ability}-saving-throws`, componentId, availableToMulticlass: multi }) as any;
+  const cls = (name: string, start: boolean, featureId: number) =>
+    ({ definition: { name }, isStartingClass: start, level: 1, classFeatures: [{ definition: { id: featureId, name: "Proficiencies" } }] }) as any;
+
+  it("keeps multiclass-only modifiers of the starting class and drops the others", () => {
+    const char = {
+      classes: [cls("Rogue", true, 467), cls("Wizard", false, 10292382)],
+      modifiers: {
+        race: [], background: [], item: [], feat: [], condition: [],
+        class: [save("dexterity", 467), save("intelligence", 467), save("wisdom", 10292382), save("strength", 10292382, true)],
+      },
+    } as any;
+    const subTypes = multiclassAwareModifiers(char).class.map((m) => m.subType);
+    expect(subTypes).toEqual(["dexterity-saving-throws", "intelligence-saving-throws", "strength-saving-throws"]);
+  });
+
+  it("leaves a single-class character untouched", () => {
+    const char = { classes: [cls("Druid", true, 462)], modifiers: { class: [save("wisdom", 999)] } } as any;
+    expect(multiclassAwareModifiers(char)).toBe(char.modifiers);
   });
 });
