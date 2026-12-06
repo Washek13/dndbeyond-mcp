@@ -18,7 +18,7 @@ Sources and licenses: see NOTICE.md.
 | Tool annotations on all tools + test | jbeker fed2331 | Ported with changed values | reads openWorld true, overwrite writes destructive true |
 | Race mocks use fullName | jbeker 5e96fc2 | Already in base | |
 | v5 gameplay endpoints for HP, limited use, inspiration, conditions, rests | several | Already in base | |
-| Rests as POST with body | grahamethompson | Rejected | unverified; base GET kept |
+| Rests as POST with body | grahamethompson | Adopted 2026-12-06 | verified live: the GET is only a preview |
 | sharingSetting / campaignId query changes | grahamethompson | Rejected | base value documented as live-verified |
 | 2024 background ASI heuristic, broad payload normalization | grahamethompson | Rejected | heuristic, unverified |
 | All-coins currency endpoint | AlbanT | Rejected | per-coin chosen |
@@ -27,9 +27,8 @@ Sources and licenses: see NOTICE.md.
 | npm audit commits, Spanish README, release/chore/AGENTS/rename/Discord | various | Rejected | out of scope |
 
 ## Open points
-- DdbLimitedUse.resetType: the base comment says 1 = Long Rest, 2 = Short Rest;
-  grahamethompson says 1 = Short, 2 = Long. Left unchanged, unverified. No code reads the
-  numeric value (only resetTypeDescription), so this has no runtime effect.
+- DdbLimitedUse.resetType: settled live 2026-12-06: 1 = Short Rest, 2 = Long Rest
+  (grahamethompson was right; Arcane Recovery is 2). No code reads the numeric value.
 - Annotations deviate from jbeker (he used openWorldHint false and destructiveHint false
   for most writes).
 
@@ -38,5 +37,5 @@ Sources and licenses: see NOTICE.md.
   that appears to come from SRD 5.1 (2014) and SRD 5.2 (2024), published under CC-BY-4.0.
   Whether the text is verbatim could not be settled here. If it is, add the attribution
   statement published by Wizards of the Coast, copied from the SRD itself, to NOTICE.md.
-- Condition ids (Exhaustion = 4) and the per-coin currency / rest endpoints are unverified
+- Condition ids (Exhaustion = 4) and the per-coin currency endpoints are unverified
   against the live API (see docs/CONDITIONS.md).
