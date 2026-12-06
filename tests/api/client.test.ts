@@ -224,7 +224,7 @@ describe("DdbClient", () => {
       const promise = client.get("https://www.dndbeyond.com/api/config/json", "config");
 
       // Advance past withRetry's exponential backoff delays
-      const expectPromise = expect(promise).rejects.toThrow("Not authenticated. Run setup first.");
+      const expectPromise = expect(promise).rejects.toThrow("Not authenticated. Run setup_auth for instructions.");
       await vi.runAllTimersAsync();
       await expectPromise;
 

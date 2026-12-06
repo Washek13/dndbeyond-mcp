@@ -1,6 +1,7 @@
 import { TtlCache } from "../cache/lru.js";
 import { CircuitBreaker, RateLimiter, withRetry, HttpError } from "../resilience/index.js";
-import { getCobaltToken, getAllCookies, buildAuthHeadersFromCookies } from "./auth.js";
+import { getCobaltToken, getAllCookies } from "./auth.js";
+import { assertAllowedUrl, guardedFetch } from "./guard.js";
 
 export class DdbClient {
   private authExpired = false;
@@ -86,7 +87,7 @@ export class DdbClient {
     return this.circuitBreaker.execute(() =>
       withRetry(async () => {
         const headers = await this.buildHeaders(url);
-        const response = await fetch(url, { ...options, headers });
+        const response = await guardedFetch(url, { ...options, headers });
 
         if (!response.ok) {
           if (response.status === 401) {
@@ -109,7 +110,7 @@ export class DdbClient {
     return this.circuitBreaker.execute(() =>
       withRetry(async () => {
         const headers = await this.buildHeaders(url);
-        const response = await fetch(url, { ...options, headers });
+        const response = await guardedFetch(url, { ...options, headers });
 
         if (!response.ok) {
           if (response.status === 401) {
@@ -151,10 +152,8 @@ export class DdbClient {
 
   private async buildHeaders(url: string): Promise<Record<string, string>> {
     // character-service and monster-service use bearer tokens
-    if (
-      url.includes("character-service.dndbeyond.com") ||
-      url.includes("monster-service.dndbeyond.com")
-    ) {
+    const host = assertAllowedUrl(url).hostname.toLowerCase();
+    if (host === "character-service.dndbeyond.com" || host === "monster-service.dndbeyond.com") {
       const token = await getCobaltToken();
       return {
         Authorization: `Bearer ${token}`,
@@ -165,7 +164,7 @@ export class DdbClient {
 
     // dndbeyond.com endpoints use cookies + cobalt token header
     const cookies = await getAllCookies();
-    if (cookies.length === 0) throw new Error("Not authenticated. Run setup first.");
+    if (cookies.length === 0) throw new Error("Not authenticated. Run setup_auth for instructions.");
 
     const token = await getCobaltToken();
     const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
