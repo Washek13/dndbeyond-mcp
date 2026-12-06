@@ -4,7 +4,7 @@ import { assertAllowedUrl, guardedFetch, DisallowedHostError } from "../../src/a
 describe("assertAllowedUrl", () => {
   it.each([
     "https://www.dndbeyond.com/api/config/json",
-    "https://dndbeyond.com/x",
+    "https://www.dndbeyond.com:443/path",
     "https://character-service.dndbeyond.com/character/v5/character/1",
     "https://monster-service.dndbeyond.com/v1/Monster",
     "https://auth-service.dndbeyond.com/v1/cobalt-token",
@@ -23,6 +23,10 @@ describe("assertAllowedUrl", () => {
     ["other scheme", "ftp://www.dndbeyond.com/"],
     ["relative url", "/character/v5"],
     ["empty", ""],
+    ["bare apex domain", "https://dndbeyond.com/x"],
+    ["other subdomain", "https://evil.dndbeyond.com/"],
+    ["media subdomain", "https://media.dndbeyond.com/a.png"],
+    ["non-default port", "https://www.dndbeyond.com:8443/"],
     ["github", "https://api.github.com/repos/x/y"],
   ])("blocks %s", (_label, url) => {
     expect(() => assertAllowedUrl(url)).toThrow(DisallowedHostError);
