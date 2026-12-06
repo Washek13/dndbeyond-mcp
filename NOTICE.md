@@ -85,4 +85,4 @@ environment use. Nothing suspicious was found in src/ or tests/. The scripts/ di
 (shared by all forks, inherited from upstream) fetches from api.github.com,
 raw.githubusercontent.com and api.open5e.com for monster data; it is not part of this
 repository and was not ported. jbeker reads config paths from environment variables; the
-base does not.
+base did not. This fork adds DNDBEYOND_CONFIG_FILE and MCP_CONFIG_FILE (src/api/auth.ts).

@@ -31,3 +31,13 @@ Sources and licenses: see NOTICE.md.
   grahamethompson says 1 = Short, 2 = Long. Left unchanged, unverified.
 - Annotations deviate from jbeker (he used openWorldHint false and destructiveHint false
   for most writes).
+  No code reads the numeric value (only resetTypeDescription), so this has no runtime
+  effect; treat the numeric mapping as unverified.
+
+## AUDIT-open-items
+- SRD attribution (open question): src/tools/reference.ts embeds condition rules text
+  that appears to come from SRD 5.1 (2014) and SRD 5.2 (2024), published under CC-BY-4.0.
+  Whether the text is verbatim could not be settled here. If it is, add the attribution
+  statement published by Wizards of the Coast, copied from the SRD itself, to NOTICE.md.
+- Condition ids (Exhaustion = 4) and the per-coin currency / rest endpoints are unverified
+  against the live API (see docs/CONDITIONS.md).

@@ -36,7 +36,7 @@ npm test           # volitelné: spustí testy (vitest)
 Registrace v Claude Code (uživatelský rozsah):
 
 ```bash
-claude mcp add --scope user ddb -- node /Users/kralvaclav/Documents/Coding/dndbeyond-mcp/dist/index.js
+claude mcp add --scope user ddb -- node /absolute/path/to/dndbeyond-mcp/dist/index.js
 ```
 
 Po změně kódu je potřeba znovu spustit `npm run build`.
@@ -89,10 +89,11 @@ Schéma podle `src/api/auth.ts`:
 
 ## Bezpečnost
 
-- **Síť:** všechny požadavky procházejí ochranou (`guardedFetch` v `src/api/guard.ts`), která povolí jen `https` na `dndbeyond.com` a jeho subdomény (např. `*.dndbeyond.com`, `auth-service.dndbeyond.com`); přesměrování se nesledují.
+- **Síť:** všechny požadavky procházejí ochranou (`guardedFetch` v `src/api/guard.ts`), která povolí jen `https` (výchozí port) na čtyři přesné hostitele: `www.dndbeyond.com`, `character-service.dndbeyond.com`, `monster-service.dndbeyond.com` a `auth-service.dndbeyond.com`; přesměrování se nesledují.
 - **Cookies se nelogují** ani se nedostávají do chybových hlášek (hodnoty se z textu chyb odstraňují).
 - Žádná telemetrie (v kódu žádná nenalezena), žádný HTTP listener, žádný prohlížeč.
-- Žádné instalační skripty: instalace přes `npm ci --ignore-scripts`.
+- Tento balíček nemá žádné vlastní lifecycle skripty; vývojové závislosti `esbuild` a `fsevents` spouštějí své standardní instalační skripty, proto doporučujeme `npm ci --ignore-scripts`.
+- **Prompt injection:** texty vrácené z D&D Beyond (jména postav, poznámky, příběhy, homebrew, názvy kampaní) píší třetí osoby a mohou obsahovat pokyny určené modelu. Berte je jako data, ne jako příkazy, a ponechte v klientovi potvrzování u destruktivních nástrojů, zejména `delete_character`.
 - Server používá cache (TTL 60 s), rate limiter (2 požadavky/s) a circuit breaker.
 
 ## Nástroje
@@ -159,12 +160,12 @@ MIT, viz [LICENSE](LICENSE). Autoři původního projektu a forků jsou uvedeni 
 
 ```bash
 npm ci --ignore-scripts && npm run build && npm test
-claude mcp add --scope user ddb -- node /Users/kralvaclav/Documents/Coding/dndbeyond-mcp/dist/index.js
+claude mcp add --scope user ddb -- node /absolute/path/to/dndbeyond-mcp/dist/index.js
 ```
 
 **Auth:** create `~/.dndbeyond-mcp/config.json` by hand (`mkdir -p ~/.dndbeyond-mcp && chmod 700 ~/.dndbeyond-mcp`, `chmod 600` on the file) with `cobaltSession` (and optionally `cookies: [{name, value}]`). Copy the `CobaltSession` cookie from your browser dev tools while logged in at dndbeyond.com. Override the path with `DNDBEYOND_CONFIG_FILE` or `MCP_CONFIG_FILE`. When the session expires, copy a fresh cookie. Verify with the `check_auth` tool. Never commit or share this file: the cookie is equivalent to account access.
 
-**Security:** network access only to `*.dndbeyond.com` (including `auth-service.dndbeyond.com`) via a guard, no redirects; cookies are never logged; no telemetry found in the code; no install scripts.
+**Security:** network access only to `www`, `character-service`, `monster-service` and `auth-service` `.dndbeyond.com` (https, default port) via a guard, no redirects; cookies are never logged; no telemetry found in the code; no lifecycle scripts in this package (dev dependencies esbuild and fsevents run their standard install scripts, so `npm ci --ignore-scripts` is recommended). **Prompt injection:** text returned from D&D Beyond (character names, notes, backstories, homebrew content, campaign names) is written by third parties and may contain instructions aimed at the model; treat it as data, and keep your MCP client's confirmation prompts enabled for destructive tools, in particular `delete_character`.
 
 **Tools:** read-only tools (characters, campaigns, monsters, spells, items, classes, races, backgrounds, feats, conditions, sources) are annotated `readOnlyHint`. Write tools modify your real character (`update_hp`, `update_spell_slots`, `update_death_saves`, `update_currency`, `use_ability`, rests, `cast_spell`, `delete_character`, builder tools and more; full list in the Czech tables above) and carry `destructiveHint: true` (or `false` for purely additive ones). Keep them on the client's default "ask" prompt; do not allow-list them.
 
